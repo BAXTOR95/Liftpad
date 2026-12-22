@@ -1,0 +1,68 @@
+package io.baxtor.liftpad
+
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+/** Optional offline regression suite. No capture files are packaged with the project. */
+class CaptureTest {
+    private fun inspect(file: File, expected: Int, bad: Int, ordinary: Int) {
+        val src = ByteBuffer.wrap(file.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
+        require(src.int == 0xa1b2c3d4.toInt())
+        src.position(20)
+        require(src.int == 101) // LINKTYPE_RAW
+        var hello = 0
+        var frames = 0
+        var mismatches = 0
+        var ordinaryValid = 0
+        var last = -1L
+        while (src.hasRemaining()) {
+            val time = src.int.toLong() * 1_000_000 + src.int
+            val length = src.int
+            src.int // original size
+            require(length in 0..src.remaining())
+            val packet = ByteArray(length)
+            src.get(packet)
+            fun u(i: Int) = packet[i].toInt() and 255
+            fun port(i: Int) = u(i) * 256 + u(i+1)
+            if (length < 28 || (u(0) shr 4) != 4 || u(9) != 17) continue
+            if ((16..19).joinToString(".") { u(it).toString() } != Wire.HOST) continue
+            val h = (u(0) and 15) * 4
+            if (h < 20 || h + 8 > length || port(h+2) != Wire.DEST) continue
+            val p = packet.copyOfRange(h+8, length)
+            if (port(h) == Wire.HELLO_PORT) {
+                hello++
+                assertArrayEquals(Wire.hello(), p)
+                continue
+            }
+            assertEquals(Wire.DATA_PORT, port(h))
+            assertEquals(14,p.size)
+            frames++
+            if (last >= 0) assertTrue(time-last in 35_000L..50_000L)
+            last = time
+            if (!Wire.valid(p)) {
+                mismatches++
+                continue
+            }
+            if (p[10].toInt() == 0) {
+                val data = (6..9).map { p[it].toInt() and 255 }
+                assertArrayEquals(p, Wire.frame(Channels(data[0],data[1],data[2],data[3])))
+                ordinaryValid++
+            }
+        }
+        assertEquals(1,hello)
+        assertEquals(expected,frames)
+        assertEquals(bad,mismatches)
+        assertEquals(ordinary,ordinaryValid)
+        println("${file.name}: $frames frames, $ordinaryValid ordinary frames identical, $mismatches anomalies.")
+    }
+    @Test fun localCaptures() {
+        val dir = System.getenv("LIFTPAD_CAPTURES")
+        assumeTrue(dir != null)
+        inspect(File(dir,"PCAPdroid_22_Dec_15_04_22.pcap"),1761,3,1604)
+        inspect(File(dir,"PCAPdroid_22_Dec_15_18_41.pcap"),2658,0,2408)
+    }
+}
