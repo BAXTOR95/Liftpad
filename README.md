@@ -1,6 +1,6 @@
-# Liftpad Lab 0.3.0
+# Liftpad Lab 0.3.1
 
-Liftpad Lab is a native Android app for testing the WiFiUFO camera connection and a DualSense control layout. The supplied APK updates **Liftpad Lab 0.2.0**. Both releases use the same application ID (`io.baxtor.liftpad.lab`) and signing certificate. Android should offer an update. You can leave Lab installed. Liftpad 0.1.0 is a separate app with separate tuning settings. Copy any desired values from Tune before removing 0.1.0. The new APK keeps the Lab name so you can tell the installations apart.
+Liftpad Lab is a native Android app for testing the WiFiUFO camera connection and a DualSense control layout. The supplied APK updates **Liftpad Lab 0.3.0** or 0.2.0. These releases use the same application ID (`io.baxtor.liftpad.lab`) and signing certificate. Android should offer an update. You can leave Lab installed. Liftpad 0.1.0 is a separate app with separate tuning settings. Copy any desired values from Tune before removing 0.1.0. The new APK keeps the Lab name so you can tell the installations apart.
 
 This is a debug build for offline use and bench testing with all propellers removed. Keep the drone grounded. Takeoff, landing, emergency stop and behavior after signal loss are unverified.
 
@@ -9,7 +9,7 @@ This is a debug build for offline use and bench testing with all propellers remo
 1. With the battery disconnected, remove all four propellers. Keep the original remote off. Put the drone on a level surface and keep clear of its motors.
 2. Close the other drone apps and PCAPdroid. Power the drone on. Join its Wi-Fi network and keep the connection when Android reports no internet.
 3. Open **Camera check**. Confirm the propellers are off, then tap **Live view**. A controller is optional. The app sends one camera startup request, then only listens. It sends no flight commands and collects no exportable sample in this mode.
-4. If a picture arrives, rotate your phone for a larger view. The badge indicates whether the image is current. If 600 ms pass without a fresh decoded image, the picture clears. Incoming video can be intermittent. Never use this feed for flight.
+4. The image starts turned 180° for this camera. Tap **Rotate 180°** to change it. Liftpad remembers this setting for Live view, Camera check and the bench preview. Rotate your phone for a larger view. The badge indicates whether the image is current. If 600 ms pass without a fresh decoded image, the picture clears. Incoming video can be intermittent. Never use this feed for flight.
 5. Tap **Stop view** and disconnect the drone battery. The viewer also stops when the app loses focus, the Wi-Fi network changes, or ten seconds elapse without a packet from the drone.
 
 ## Optional 10 second diagnostic check
@@ -82,9 +82,17 @@ The four bytes at zero-based offsets 6 through 9 are called A, B, C and D. All f
 
 An ordinary frame has a zero action byte and a matching checksum. The other valid frames have action flags. The tests check their integrity without replaying the actions. Both recordings lack inbound camera packets. The original receiver followed the four-byte header documented by [e88pilot](https://github.com/Volonid/e88pilot). That project describes a different control frame length.
 
-A separate 10 second camera sample contained 395 datagrams from port 7070, zero control sends and 31 successful image decodes in version 0.2.0. The fourth header byte was 0x04 throughout. The bench receiver previously accepted only 0x0C. Live view and Bench test accept both types. The receiver keeps up to four fragmented images in progress for interleaved traffic, verifies consecutive fragment numbers within each image and discards late fragments. The receiver accepts short bursts up to 30 image candidates per second. If two successful 640 × 480 images have identical JPEG headers, the decoder keeps one copy for the session. It can retry a failed decode or an unusual odd image size if exactly one byte in the header differs. The retry operates on a separate buffer. The original bytes stay intact in the diagnostic ZIP. A decoded image may still contain visual defects. Burst handling cannot recover packets that never arrive. The private sample and signing key are excluded from the source archive. The optional replay test looks for the original `Liftpad-camera.zip` in `LIFTPAD_CAPTURES`.
+### Camera image correction in 0.3.1
 
-The updated Android decoder assembled 44 images from the same 395 datagrams during an offline replay and returned 44 bitmaps at 640 × 480. The JPEG library reported damaged image data in several frames. Packet gaps reached about 1.78 seconds. This result does not establish a consistent frame rate, picture quality or real world latency. The new build still needs testing on the drone. The reference to the game concerns the control layout only.
+The ten second WiFiUFO sample contains 395 datagrams from port 7070. All carry type 0x04. The app sends zero flight controls during this check. The first release that showed this video could count an image as decoded even if it contained broad colored bands. Android can return a bitmap with incorrect pixels after a JPEG error.
+
+For the recorded 640 × 480 JFIF layout, the receiver corrects one inverted byte per fragment before decoding. It uses the frame number, fragment number and actual packet length. The last fragment is usually shorter than the others. The receiver also checks for unexpected JPEG markers inside this single scan. This handling is limited to type 0x04 with a matching full first packet and JPEG layout. The separate 0x0C path keeps its original behavior. The original UDP payloads in a diagnostic ZIP stay unchanged. Rotation happens only in the display layer.
+
+The receiver tracks up to four interleaved images, checks consecutive fragment numbers and rejects late or incomplete images. It limits decoding to 30 attempts per second. All three preview screens use the same assembler. An optional 640 × 480 fallback can retry a single header discrepancy after two matching successful decodes in the same session.
+
+In the offline Android replay, 52 images started and 44 had a complete set of packets. All 44 decoded at 640 × 480. The replay test checks row differences on this specific flat scene to catch banding. Live pictures have no such scene restriction. A gap between incoming packets reached 1.78 seconds. Missing data can still cause pauses. These tests do not measure live latency or establish performance on the phone.
+
+The private sample and signing key are excluded from this project. The optional replay test looks for the original `Liftpad-camera.zip` in `LIFTPAD_CAPTURES`. Other captures may have different content and packet counts. The game reference concerns the control layout only.
 
 ## Source map
 
@@ -94,11 +102,11 @@ All production Kotlin files are under `app/src/main/java/io/baxtor/liftpad/`.
 * `Controls.kt` contains the mixer, frame encoder and output gate.
 * `BenchLink.kt` owns the two Wi-Fi sockets, timer, sender and receiver threads.
 * `CameraActivity.kt` runs Live view, Camera check and Android document export.
-* `LiveMonitor.kt` shows the latest image and clears it on signal gaps.
+* `LiveMonitor.kt` handles the saved 180° display rotation and clears stale images.
 * `CameraProbe.kt` sends a single startup request and receives the sample.
 * `FeedTrace.kt` bounds the sample, calculates stream statistics and writes the ZIP.
 * `DroneWifi.kt` selects and binds the network interface for both tests.
-* `Camera.kt` handles bounded JPEG assembly with gap and timeout checks.
+* `Camera.kt` normalizes WiFiUFO VGA fragments and assembles JPEGs with gap and timeout checks.
 * `MainActivity.kt` and `Panel.kt` implement the Android UI, device changes and lifecycle handling.
 
 The app uses only the Android network state and internet permissions. No analytics, accounts, server, location permission, or device firmware changes are required.

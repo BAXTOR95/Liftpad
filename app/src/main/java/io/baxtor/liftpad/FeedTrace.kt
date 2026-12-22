@@ -75,7 +75,7 @@ internal class FeedTrace(
         val bin = (us / (BIN_MS * 1000)).coerceAtMost(bins.lastIndex.toLong()).toInt()
         bins[bin] += size
         full = entries.size >= packetLimit || total == byteLimit
-        val candidate = if (soi >= 0 && eoi > soi + 2) copy.copyOfRange(soi, eoi + 2)
+        val candidate = if (soi >= 0 && eoi > soi + 2 && !WifiUfoVga.matches(copy, size)) copy.copyOfRange(soi, eoi + 2)
             else jpeg.accept(copy, size, us / 1000)
         if (candidate != null) assembled++
         return candidate
@@ -97,7 +97,7 @@ internal class FeedTrace(
             zip.setLevel(1)
             textFile("summary.json", """
                 {
-                  "schema": 1, "app": "Liftpad Lab 0.3.0", "mode": "camera_only",
+                  "schema": 1, "app": "Liftpad Lab 0.3.1", "mode": "camera_only",
                   "request": "cc5a01820236b7", "control_packets": 0,
                   "source_filter": "192.168.28.1", "local_udp_port": 7070,
                   "elapsed_ms": $elapsedMs, "stop_reason": "${end.name}",

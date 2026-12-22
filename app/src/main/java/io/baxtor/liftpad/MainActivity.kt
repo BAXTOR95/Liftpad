@@ -390,6 +390,7 @@ class MainActivity : Activity(), InputManager.InputDeviceListener {
 
     override fun onResume() {
         super.onResume()
+        picture.syncCameraRotation()
         visible = true
         inputs.registerInputDeviceListener(this, ui)
     }

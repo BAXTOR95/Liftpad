@@ -7,11 +7,24 @@ import android.view.View
 import android.widget.*
 import kotlin.math.roundToInt
 
+// The camera tested here is mounted upside down. Rotate only the image layer,
+// so changing the phone orientation never rotates the buttons or the saved sample.
+internal var Context.cameraInverted: Boolean
+    get() = getSharedPreferences("camera", Context.MODE_PRIVATE).getBoolean("inverted", true)
+    set(value) {
+        getSharedPreferences("camera", Context.MODE_PRIVATE).edit().putBoolean("inverted", value).apply()
+    }
+
+internal fun ImageView.syncCameraRotation() {
+    rotation = if (context.cameraInverted) 180f else 0f
+}
+
 /** Fit the full image in portrait or landscape without ever presenting a stale frame as live. */
 internal class LiveMonitor(context: Context) : LinearLayout(context) {
     private val video = ImageView(context).apply {
         scaleType = ImageView.ScaleType.FIT_CENTER
         contentDescription = "Live drone camera"
+        syncCameraRotation()
     }
     private val placeholder = TextView(context).apply {
         gravity = Gravity.CENTER
@@ -34,6 +47,11 @@ internal class LiveMonitor(context: Context) : LinearLayout(context) {
         frame.addView(placeholder,FrameLayout.LayoutParams(-1,-1))
         addView(frame,LayoutParams(-1,0,1f))
         addView(telemetry,LayoutParams(-1,-2))
+    }
+
+    fun rotateCamera() {
+        context.cameraInverted = !context.cameraInverted
+        video.syncCameraRotation()
     }
 
     fun display(stats: FeedStats, latest: Picture?, now: Long): String {

@@ -206,4 +206,52 @@ class PreviewTest {
         assertFalse(children(activity.get().window.decorView).filterIsInstance<Button>().any { it.text == "Save ZIP" })
         activity.pause().stop().destroy()
     }
+
+    private fun verifyCameraRotation(file: String) {
+        val lifecycle = Robolectric.buildActivity(CameraActivity::class.java).setup()
+        val activity = lifecycle.get()
+        val root = activity.window.decorView
+        val loop = shadowOf(Looper.getMainLooper())
+        val views = children(root)
+        val rotate = views.filterIsInstance<Button>().single { it.text == "Rotate 180°" }
+        val monitor = views.filterIsInstance<LiveMonitor>().single()
+        val screen = children(monitor).filterIsInstance<ImageView>().single()
+        val thumbnail = views.filterIsInstance<ImageView>().single { it.contentDescription == "Live camera preview" }
+        assertFalse(rotate.isShown)
+        // Show the live controls locally without starting a network session.
+        activity.render(CameraProbe(live = true))
+        loop.idle()
+        assertTrue(rotate.isShown)
+        assertTrue(views.filterIsInstance<Button>().single { it.text == "Stop view" }.isShown)
+        assertEquals(180f,screen.rotation,0f)
+        assertEquals(180f,thumbnail.rotation,0f)
+        assertEquals(0f,monitor.rotation,0f)
+        snapshot(root,file)
+        val bitmap = Bitmap.createBitmap(640,480,Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(0xff182838.toInt())
+        assertEquals("LIVE",monitor.display(FeedStats(count=9,decoded=1),Picture(bitmap,20L),30L))
+        rotate.performClick()
+        assertEquals(0f,screen.rotation,0f)
+        assertEquals(0f,thumbnail.rotation,0f)
+        assertNotNull(screen.drawable)
+        val other = LiveMonitor(activity)
+        assertEquals(0f,children(other).filterIsInstance<ImageView>().single().rotation,0f)
+        val main = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val bench = children(main.get().window.decorView).filterIsInstance<ImageView>()
+            .single { it.contentDescription == "Live bench camera" }
+        assertEquals(0f,bench.rotation,0f)
+        main.pause().stop().destroy()
+        rotate.performClick()
+        assertEquals(180f,screen.rotation,0f)
+        activity.render()
+        assertNull(screen.drawable)
+        assertFalse(rotate.isShown)
+        lifecycle.pause().stop().destroy()
+    }
+
+    @Config(qualifiers = "w412dp-h892dp-port-mdpi")
+    @Test fun rotatePortrait() = verifyCameraRotation("live-portrait")
+
+    @Config(qualifiers = "w892dp-h412dp-land-mdpi")
+    @Test fun rotateLandscape() = verifyCameraRotation("live-landscape")
 }

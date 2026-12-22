@@ -56,6 +56,7 @@ class CameraActivity : Activity() {
     private lateinit var confirm: CheckBox
     private lateinit var monitor: LiveMonitor
     private lateinit var liveButton: Button
+    private lateinit var rotateButton: Button
     private lateinit var heading: TextView
     private lateinit var primary: Button
     private lateinit var secondary: Button
@@ -154,6 +155,7 @@ class CameraActivity : Activity() {
         body.gap(12)
         val camera = section("CAMERA STREAM")
         picture = ImageView(this).apply {
+            syncCameraRotation()
             scaleType = ImageView.ScaleType.FIT_CENTER
             adjustViewBounds = true
             maxHeight = dp(210)
@@ -208,6 +210,11 @@ class CameraActivity : Activity() {
             text = "Live view"
         }
         actions.addView(secondary,dp(68),dp(50))
+        rotateButton = button {
+            monitor.rotateCamera()
+            picture.syncCameraRotation()
+        }.apply { text = "Rotate 180°" }
+        actions.addView(rotateButton,flex(50))
         actions.addView(primary,flex(50).apply { marginStart = dp(10) })
         actions.addView(liveButton,flex(50).apply { marginStart = dp(10) })
         root.addView(actions,fill())
@@ -262,8 +269,7 @@ class CameraActivity : Activity() {
         }
     }
 
-    private fun render() {
-        val session = probe
+    internal fun render(session: CameraProbe? = probe) {
         val running = session != null
         val ready = result != null
         val stats = session?.stats ?: result?.stats ?: FeedStats()
@@ -280,6 +286,7 @@ class CameraActivity : Activity() {
         liveButton.isEnabled = !saving && !running && !ready && confirm.isChecked
         liveButton.alpha = if (liveButton.isEnabled) 1f else .43f
         secondary.visibility = if (live) View.GONE else View.VISIBLE
+        rotateButton.visibility = if (live) View.VISIBLE else View.GONE
         val badge = when {
             saving -> "SAVING"
             running -> "LISTENING"
