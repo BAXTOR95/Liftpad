@@ -7,3 +7,4 @@ build/
 *.apk
 *.jks
 *.pcap*
+.DS_Store
