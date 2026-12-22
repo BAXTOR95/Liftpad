@@ -105,4 +105,24 @@ class ControlTest {
         assertArrayEquals(bytes("ffd81122ffd9"), c.accept(b,b.size,610))
         assertNull(c.accept(b,b.size,615))
     }
+
+    @Test fun cameraSeparatesInterleavedIdsAndChecksTag() {
+        val c = Camera()
+        fun send(hex: String, now: Long) = bytes(hex).let { c.accept(it,it.size,now) }
+        assertNull(send("ff000104ffd801",0))
+        assertNull(send("00000104ffd802",1))
+        assertArrayEquals(bytes("ffd80103ffd9"),send("ff01020403ffd9",2))
+        assertArrayEquals(bytes("ffd80204ffd9"),send("0001020404ffd9",3))
+        assertNull(send("00000104ffd802",4))
+        assertNull(send("0001020c01ffd9",5))
+        assertNull(send("00000104ffd802",6))
+        assertNull(send("0001020404ffd9",500))
+        assertNull(send("00010109ffd802ffd9",510))
+    }
+    @Test fun maximumDecodeRate() {
+        val budget = DecodeBudget()
+        repeat(30) { assertTrue(budget.allow(50L + it)) }
+        assertFalse(budget.allow(1049))
+        assertTrue(budget.allow(1050))
+    }
 }

@@ -37,6 +37,7 @@ internal class FeedTrace(
     private var annex = 0
     private var assembled = 0
     private var decoded = 0
+    private var header4 = 0
     private var header12 = 0
     private val jpeg = Camera(diagnostic = true)
     var full = false
@@ -65,6 +66,7 @@ internal class FeedTrace(
         if (soi >= 0) starts++
         if (eoi >= 0) ends++
         if (hasAnnex) annex++
+        if (size > 3 && byte(3) == 4) header4++
         if (size > 3 && byte(3) == 12) header12++
         if (entries.isEmpty() || size < min) min = size
         max = maxOf(max, size)
@@ -95,12 +97,12 @@ internal class FeedTrace(
             zip.setLevel(1)
             textFile("summary.json", """
                 {
-                  "schema": 1, "app": "Liftpad Lab 0.2.0", "mode": "camera_only",
+                  "schema": 1, "app": "Liftpad Lab 0.3.0", "mode": "camera_only",
                   "request": "cc5a01820236b7", "control_packets": 0,
                   "source_filter": "192.168.28.1", "local_udp_port": 7070,
                   "elapsed_ms": $elapsedMs, "stop_reason": "${end.name}",
                   "packets": ${entries.size}, "payload_bytes": $total, "min_size": $min, "max_size": $max,
-                  "byte_3_is_0c": $header12, "jpeg_start_markers": $starts, "jpeg_end_markers": $ends,
+                  "byte_3_is_04": $header4, "byte_3_is_0c": $header12, "jpeg_start_markers": $starts, "jpeg_end_markers": $ends,
                   "possible_annex_b_packets": $annex, "jpeg_candidates": $assembled, "decoded_frames": $decoded
                 }
             """.trimIndent() + "\n")

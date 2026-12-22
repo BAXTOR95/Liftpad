@@ -109,9 +109,11 @@ class PreviewTest {
         fun find(name: String) = children(root).filterIsInstance<TextView>().first { it.text.toString() == name }
         val check = children(root).filterIsInstance<CheckBox>().single()
         assertFalse(find("Start check").isEnabled)
+        assertFalse(find("Live view").isEnabled)
         snapshot(root,"camera")
         check.performClick()
         assertTrue(find("Start check").isEnabled)
+        assertTrue(find("Live view").isEnabled)
         val trace = FeedTrace()
         activity.showResult(ProbeResult(trace,trace.stats(10000),ProbeEnd.FINISHED))
         loop.idle()
@@ -183,5 +185,25 @@ class PreviewTest {
         trace.decoded()
         assertEquals("JPEG video decoded", trace.stats(200).hint)
         assertNull(decodePreview(byteArrayOf(-1,-40,-1,-39)))
+    }
+
+    @Test fun monitorDropsStaleVideoAndClearsOnClose() {
+        val activity = Robolectric.buildActivity(CameraActivity::class.java).setup()
+        val view = LiveMonitor(activity.get())
+        val bitmap = Bitmap.createBitmap(640,480,Bitmap.Config.ARGB_8888)
+        val image = Picture(bitmap,100L)
+        val stats = FeedStats(count = 8, decoded = 1)
+        val screen = children(view).filterIsInstance<ImageView>().single()
+        assertEquals("WAITING",view.display(FeedStats(),null,10))
+        assertEquals("LIVE",view.display(stats,image,699))
+        assertNotNull(screen.drawable)
+        assertEquals("STALE",view.display(stats,image,700))
+        assertNull(screen.drawable)
+        assertEquals("LIVE",view.display(stats,Picture(bitmap,850L),865L))
+        view.clear()
+        assertNull(screen.drawable)
+        activity.get().showResult(ProbeResult(FeedTrace(),stats,ProbeEnd.STOPPED,live=true))
+        assertFalse(children(activity.get().window.decorView).filterIsInstance<Button>().any { it.text == "Save ZIP" })
+        activity.pause().stop().destroy()
     }
 }

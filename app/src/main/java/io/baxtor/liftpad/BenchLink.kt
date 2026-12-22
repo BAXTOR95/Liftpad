@@ -90,9 +90,10 @@ class BenchLink(
 
     private fun readCamera(socket: DatagramSocket) {
         val assembler = Camera()
+        val decoder = PreviewDecoder()
         val data = ByteArray(65535)
         val packet = DatagramPacket(data, data.size)
-        var last = 0L
+        val budget = DecodeBudget()
         while (!stop.get() && !socket.isClosed) {
             try {
                 packet.length = data.size
@@ -101,13 +102,12 @@ class BenchLink(
                 received++
                 val now = SystemClock.elapsedRealtime()
                 val jpg = assembler.accept(data, packet.length, now) ?: continue
-                if (now - last < 66L) continue
-                val decodedFrame = decodePreview(jpg) ?: continue
+                if (!budget.allow(now)) continue
+                val decodedFrame = decoder.decode(jpg) ?: continue
                 picture.set(Picture(decodedFrame, now))
                 decoded++
-                last = now
             } catch (_: SocketTimeoutException) {
-                // An unconfirmed video format must never block the control loop.
+                // A camera failure must never block the control loop.
             } catch (_: Exception) {
                 break
             }

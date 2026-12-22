@@ -54,6 +54,9 @@ class CameraActivity : Activity() {
     private lateinit var picture: ImageView
     private lateinit var notes: LinearLayout
     private lateinit var confirm: CheckBox
+    private lateinit var monitor: LiveMonitor
+    private lateinit var liveButton: Button
+    private lateinit var heading: TextView
     private lateinit var primary: Button
     private lateinit var secondary: Button
     private lateinit var scroll: ScrollView
@@ -109,7 +112,8 @@ class CameraActivity : Activity() {
         val head = stack(true).apply { setPadding(dp(16),dp(12),dp(16),dp(12)) }
         head.addView(ImageView(this).apply { setImageResource(R.drawable.mark) }, dp(34), dp(34))
         head.gap(10)
-        head.addView(label("Camera check",21,light,true),flex())
+        heading = label("Camera check",21,light,true)
+        head.addView(heading,flex())
         state = label("",11,mint,true).apply {
             setPadding(dp(10),dp(7),dp(10),dp(7))
             letterSpacing = .05f
@@ -180,9 +184,11 @@ class CameraActivity : Activity() {
         body.gap(12)
         message = label("",14,amber)
         camera.addView(message,fill())
-        body.addView(label("Packets can contain camera images. The sample stays in memory until you clear it or leave. Only Save ZIP writes a file.",13,muted),fill())
+        body.addView(label("A diagnostic ZIP can contain images. Only Save ZIP writes a file. Live view never records a sample.",13,muted),fill())
         scroll.addView(body, ViewGroup.LayoutParams(-1,-2))
         root.addView(scroll, LinearLayout.LayoutParams(-1,0,1f))
+        monitor = LiveMonitor(this)
+        root.addView(monitor, LinearLayout.LayoutParams(-1,0,1f))
         val actions = stack(true).apply { setPadding(dp(16),dp(8),dp(16),dp(12)) }
         secondary = button {
             if (result != null) discard { clear() } else finish()
@@ -191,26 +197,34 @@ class CameraActivity : Activity() {
             when {
                 probe != null -> probe?.stop()
                 result != null -> chooseFile()
-                confirm.isChecked && hasWindowFocus() -> begin()
+                confirm.isChecked && hasWindowFocus() -> begin(false)
             }
         }
-        actions.addView(secondary,dp(92),dp(50))
-        actions.gap(12)
-        actions.addView(primary,flex(50))
+        liveButton = button {
+            if (confirm.isChecked && hasWindowFocus()) begin(true)
+        }.apply {
+            background = box(mint,13)
+            setTextColor(bg)
+            text = "Live view"
+        }
+        actions.addView(secondary,dp(68),dp(50))
+        actions.addView(primary,flex(50).apply { marginStart = dp(10) })
+        actions.addView(liveButton,flex(50).apply { marginStart = dp(10) })
         root.addView(actions,fill())
         setContentView(root)
         result = lastNonConfigurationInstance as? ProbeResult
         render()
     }
 
-    private fun begin() {
+    private fun begin(live: Boolean) {
         if (probe != null || result != null || saving || !confirm.isChecked) return
         saved = false
         message.text = ""
-        val session = CameraProbe()
+        val session = CameraProbe(live)
         probe = session
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         scroll.scrollTo(0,0)
+        render()
         handler.post(tick)
         session.start(applicationContext) { finished ->
             handler.post {
@@ -224,13 +238,17 @@ class CameraActivity : Activity() {
     }
 
     internal fun showResult(finished: ProbeResult) {
-        result = finished.takeIf { it.stats.count > 0 }
+        result = finished.takeIf { !it.live && it.stats.count > 0 }
         message.text = when (finished.end) {
             ProbeEnd.ERROR -> finished.message
             ProbeEnd.WIFI_CHANGED -> "Stopped because the Wi-Fi connection changed."
-            ProbeEnd.STOPPED -> "Check stopped."
+            ProbeEnd.STOPPED -> if (finished.live) "Live view stopped. ${finished.stats.decoded} frames decoded." else "Check stopped."
             ProbeEnd.LIMIT -> "The sample reached its size limit."
-            ProbeEnd.FINISHED -> if (result == null) "No packets arrived in 10 seconds. Check the drone Wi-Fi and close other drone apps." else ""
+            ProbeEnd.FINISHED -> when {
+                finished.live -> "Live view stopped after 10 seconds without packets. ${finished.stats.decoded} frames decoded."
+                result == null -> "No packets arrived in 10 seconds. Check the drone Wi-Fi and close other drone apps."
+                else -> ""
+            }
         }
         confirm.isChecked = false
         render()
@@ -240,7 +258,7 @@ class CameraActivity : Activity() {
         override fun run() {
             if (probe == null) return
             render()
-            handler.postDelayed(this,120L)
+            handler.postDelayed(this,if (probe?.live == true) 40L else 80L)
         }
     }
 
@@ -249,6 +267,19 @@ class CameraActivity : Activity() {
         val running = session != null
         val ready = result != null
         val stats = session?.stats ?: result?.stats ?: FeedStats()
+        val live = session?.live == true
+        if (live && monitor.visibility == View.VISIBLE) {
+            refreshMonitor(stats,session?.picture)
+            return
+        }
+        scroll.visibility = if (live) View.GONE else View.VISIBLE
+        monitor.visibility = if (live) View.VISIBLE else View.GONE
+        if (!live) monitor.clear()
+        heading.text = if (live) "Live view" else "Camera check"
+        liveButton.visibility = if (running || ready) View.GONE else View.VISIBLE
+        liveButton.isEnabled = !saving && !running && !ready && confirm.isChecked
+        liveButton.alpha = if (liveButton.isEnabled) 1f else .43f
+        secondary.visibility = if (live) View.GONE else View.VISIBLE
         val badge = when {
             saving -> "SAVING"
             running -> "LISTENING"
@@ -275,31 +306,45 @@ class CameraActivity : Activity() {
             running && stats.count == 0 -> "Waiting for camera data…"
             running -> stats.hint
             message.text.isNotEmpty() -> "Check ended"
-            else -> "One request, 10 seconds"
+            else -> "Live view or camera check"
         }
         description.text = when {
             saved -> "Your sample is saved. Clear it to start another check."
             ready -> String.format(Locale.US, "%,d bytes captured. Disconnect the battery. Save the ZIP even if the frame count is zero.", stats.bytes)
             running -> "Listening on port 7070. No flight commands are sent."
             message.text.isNotEmpty() -> "Disconnect the drone battery when you finish."
-            else -> "Liftpad sends one startup request and listens for a reply. It sends no flight commands."
+            else -> "Live view shows the camera. Start check captures 10 seconds of data. Neither mode sends flight commands."
         }
         notes.visibility = if (running || ready) View.GONE else View.VISIBLE
         message.visibility = if (message.text.isEmpty()) View.GONE else View.VISIBLE
         message.setPadding(0,dp(10),0,0)
         primary.text = when {
             saving -> "Saving…"
+            live -> "Stop view"
             running -> "Stop check"
             ready -> "Save ZIP"
             else -> "Start check"
         }
-        primary.setTextColor(bg)
-        primary.background = box(if (running) amber else mint,13)
+        primary.setTextColor(if (running || ready) bg else light)
+        primary.background = box(when {
+            running -> amber
+            ready -> mint
+            else -> edge
+        },13)
         primary.isEnabled = !saving && (running || ready || confirm.isChecked)
         primary.alpha = if (primary.isEnabled) 1f else .43f
         secondary.text = if (ready) "Clear" else "Back"
         secondary.isEnabled = !running && !saving
         secondary.alpha = if (secondary.isEnabled) 1f else .4f
+        if (live) refreshMonitor(stats, session?.picture)
+    }
+
+    private fun refreshMonitor(stats: FeedStats, latest: Picture?) {
+        val badge = monitor.display(stats, latest, SystemClock.elapsedRealtime())
+        if (state.text.toString() == badge) return
+        state.text = badge
+        state.setTextColor(if (badge == "LIVE") mint else amber)
+        state.background = box(if (badge == "LIVE") 0xff183a38.toInt() else 0xff41301f.toInt(),9)
     }
 
     private fun discard(then: () -> Unit) {

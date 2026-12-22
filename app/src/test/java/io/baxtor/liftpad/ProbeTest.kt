@@ -141,4 +141,35 @@ class ProbeTest {
         assertTrue(String(zip.getValue("summary.json")).contains("\"control_packets\": 0"))
         assertEquals("Data received. Format unknown.",p.stats(9999).hint)
     }
+
+    @Test fun liveOnlyKeepsLatestPictureAndSendsOnce() {
+        DatagramSocket(0,localhost).use { peer ->
+            DatagramSocket(0,localhost).use { receiver ->
+                val probe = CameraProbe(live=true)
+                val task = FutureTask {
+                    probe.listen(receiver, InetSocketAddress(localhost,peer.localPort), 650L, {true}) {
+                        probe.stop()
+                        it.contentEquals(bytes("ffd81122ffd9"))
+                    }
+                }
+                thread { task.run() }
+                peer.soTimeout = 2000
+                val hello = DatagramPacket(ByteArray(100),100)
+                peer.receive(hello)
+                assertArrayEquals(Wire.hello(),hello.data.copyOf(hello.length))
+                for (sample in listOf(bytes("01000104ffd811"),bytes("0101020422ffd9"))) {
+                    peer.send(DatagramPacket(sample,sample.size,hello.socketAddress))
+                }
+                val r = task.get(3,TimeUnit.SECONDS)
+                assertTrue(r.live)
+                assertEquals(ProbeEnd.STOPPED,r.end)
+                assertEquals(2,r.stats.count)
+                assertEquals(1,r.stats.decoded)
+                assertEquals(0,r.trace.stats(900).count)
+                assertEquals(0,archive(r.trace).getValue("payloads.bin").size)
+                peer.soTimeout = 80
+                assertThrows(SocketTimeoutException::class.java) { peer.receive(hello) }
+            }
+        }
+    }
 }

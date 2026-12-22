@@ -11,18 +11,25 @@ import kotlin.concurrent.thread
 
 internal enum class ProbeEnd { FINISHED, LIMIT, STOPPED, WIFI_CHANGED, ERROR }
 internal data class ProbeResult(
-    val trace: FeedTrace, val stats: FeedStats, val end: ProbeEnd, val message: String = ""
+    val trace: FeedTrace, val stats: FeedStats, val end: ProbeEnd, val message: String = "", val live: Boolean = false
 )
 
 /** One camera request, then receive only. No gamepad input, control socket, heartbeat or stop packet. */
-internal class CameraProbe {
+internal class CameraProbe(val live: Boolean = false) {
     @Volatile private var stopped = false
     @Volatile var stats = FeedStats()
         private set
     @Volatile var picture: Picture? = null
         private set
     private val trace = FeedTrace()
+    private var livePackets = 0
+    private var liveFrames = 0
     private var started: Long? = null
+
+    private fun snapshot(us: Long) = if (live) {
+        FeedStats(elapsedMs = us/1000, count = livePackets, decoded = liveFrames)
+    } else trace.stats(us/1000)
+
     private fun elapsedUs() = started?.let { (System.nanoTime() - it) / 1000L } ?: 0L
 
     fun stop() { stopped = true }
@@ -32,11 +39,12 @@ internal class CameraProbe {
         thread(name = "Camera check", isDaemon = true) {
             val result = try {
                 val route = DroneWifi(app)
+                val decoder = PreviewDecoder()
                 val selected = route.selectWifi() ?: error("Join the drone Wi-Fi and close RCFPVPro first.")
                 route.openSocket(selected, Wire.HELLO_PORT).use { socket ->
                     val peer = InetSocketAddress(InetAddress.getByName(Wire.HOST), Wire.DEST)
                     listen(socket, peer, stillConnected = { selected == route.selectWifi() }) { jpg ->
-                        val bitmap = runCatching { decodePreview(jpg) }.getOrNull()
+                        val bitmap = runCatching { decoder.decode(jpg) }.getOrNull()
                         if (bitmap != null) picture = Picture(bitmap, SystemClock.elapsedRealtime())
                         bitmap != null
                     }
@@ -53,8 +61,8 @@ internal class CameraProbe {
     }
 
     private fun finish(end: ProbeEnd, message: String = ""): ProbeResult {
-        stats = trace.stats(elapsedUs()/1000)
-        return ProbeResult(trace, stats, end, message)
+        stats = snapshot(elapsedUs())
+        return ProbeResult(trace, stats, end, message, live)
     }
 
     // The supplied socket and endpoint let tests exercise exactly this code on loopback.
@@ -75,26 +83,32 @@ internal class CameraProbe {
         socket.send(DatagramPacket(request, request.size, peer))
         var checkAt = 400_000L
         var refreshAt = 0L
-        var decodeAt = 0L
+        val budget = DecodeBudget()
+        val view = if (live) Camera() else null
+        var lastPacket = 0L
         while (!stopped) {
             val now = elapsedUs()
-            if (now >= durationMs * 1000) return finish(ProbeEnd.FINISHED)
+            if (now - lastPacket >= durationMs * 1000) return finish(ProbeEnd.FINISHED)
             if (now >= checkAt) {
                 if (!stillConnected()) return finish(ProbeEnd.WIFI_CHANGED)
                 checkAt = now + 400_000
             }
             if (now >= refreshAt) {
-                stats = trace.stats(now/1000)
+                stats = snapshot(now)
                 refreshAt = now + 80_000
             }
             packet.length = data.size
             try { socket.receive(packet) } catch (_: SocketTimeoutException) { continue }
             val us = elapsedUs()
-            if (stopped || us >= durationMs * 1000 || packet.address != peer.address) continue
-            val candidate = trace.record(data, packet.length, packet.port, us)
-            if (candidate != null && us >= decodeAt) {
-                if (preview(candidate)) trace.decoded()
-                decodeAt = us + 70_000L
+            if (stopped || us - lastPacket >= durationMs * 1000 || packet.address != peer.address) continue
+            // Only Live view renews the idle timer. The diagnostic check always stops at 10 seconds.
+            val candidate = if (view != null) {
+                lastPacket = us
+                livePackets++
+                view.accept(data, packet.length, us / 1000)
+            } else trace.record(data, packet.length, packet.port, us)
+            if (candidate != null && budget.allow(us/1000) && preview(candidate)) {
+                if (live) liveFrames++ else trace.decoded()
             }
             if (trace.full) return finish(ProbeEnd.LIMIT)
         }
