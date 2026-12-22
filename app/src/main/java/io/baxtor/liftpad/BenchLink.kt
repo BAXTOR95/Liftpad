@@ -2,17 +2,13 @@ package io.baxtor.liftpad
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.net.ConnectivityManager
 import android.net.Network
-import android.net.NetworkCapabilities
 import android.os.SystemClock
 import java.io.Closeable
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
-import java.net.InetSocketAddress
 import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -29,7 +25,7 @@ class BenchLink(
     context: Context, tuning: Tuning, val axes: Boolean,
     private val ended: (BenchLink, String) -> Unit
 ) : Closeable {
-    private val cm = requireNotNull(context.applicationContext.getSystemService(ConnectivityManager::class.java))
+    private val route = DroneWifi(context)
     private val peer = InetAddress.getByName(Wire.HOST)
     private val stop = AtomicBoolean(false)
     private val gate = BenchGate(tuning, axes)
@@ -41,41 +37,12 @@ class BenchLink(
     @Volatile var decoded = 0
         private set
 
-    @Suppress("DEPRECATION")
-    private fun selectWifi(): Pair<Network, Inet4Address>? {
-        for (network in cm.allNetworks) {
-            val caps = cm.getNetworkCapabilities(network) ?: continue
-            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) continue
-            val props = cm.getLinkProperties(network) ?: continue
-            val local = props.linkAddresses.firstOrNull {
-                it.address is Inet4Address && it.prefixLength == 24 &&
-                    it.address.hostAddress?.startsWith("192.168.28.") == true && it.address != peer
-            } ?: continue
-            if (props.routes.none { it.gateway == peer }) continue
-            return network to (local.address as Inet4Address)
-        }
-        return null
-    }
-
-    private fun openSocket(wifi: Pair<Network, Inet4Address>, port: Int): DatagramSocket {
-        val socket = DatagramSocket(null)
-        try {
-            wifi.first.bindSocket(socket)
-            socket.bind(InetSocketAddress(wifi.second, port))
-            return socket
-        } catch (e: Exception) {
-            socket.close()
-            throw e
-        }
-    }
-
     fun start() {
         thread(name = "Bench UDP", isDaemon = true) {
             val result = try {
-                val selected = selectWifi() ?: error("Join the drone Wi-Fi in Android settings and close RCFPVPro.")
-                openSocket(selected, Wire.HELLO_PORT).use { video ->
-                    openSocket(selected, Wire.DATA_PORT).use { controls ->
+                val selected = route.selectWifi() ?: error("Join the drone Wi-Fi in Android settings and close RCFPVPro.")
+                route.openSocket(selected, Wire.HELLO_PORT).use { video ->
+                    route.openSocket(selected, Wire.DATA_PORT).use { controls ->
                         runSession(selected, video, controls)
                     }
                 }
@@ -106,7 +73,7 @@ class BenchLink(
                 val now = SystemClock.elapsedRealtime()
                 if (now - start >= 30_000L) break
                 if (now - next > 120L) error("Timing gap. Start a new test.")
-                if (count % 12 == 0 && wifi != selectWifi()) error("Drone Wi-Fi changed.")
+                if (count % 12 == 0 && wifi != route.selectWifi()) error("Drone Wi-Fi changed.")
                 val channels = gate.next(sample.get(), SystemClock.uptimeMillis())
                 if (stop.get()) break
                 send(control, Wire.frame(channels))
@@ -135,13 +102,7 @@ class BenchLink(
                 val now = SystemClock.elapsedRealtime()
                 val jpg = assembler.accept(data, packet.length, now) ?: continue
                 if (now - last < 66L) continue
-                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(jpg, 0, jpg.size, o)
-                if (o.outWidth !in 1..4096 || o.outHeight !in 1..3072 || o.outMimeType != "image/jpeg") continue
-                o.inJustDecodeBounds = false
-                o.inSampleSize = 1
-                while (o.outWidth / o.inSampleSize > 1280 || o.outHeight / o.inSampleSize > 720) o.inSampleSize *= 2
-                val decodedFrame = BitmapFactory.decodeByteArray(jpg, 0, jpg.size, o) ?: continue
+                val decodedFrame = decodePreview(jpg) ?: continue
                 picture.set(Picture(decodedFrame, now))
                 decoded++
                 last = now

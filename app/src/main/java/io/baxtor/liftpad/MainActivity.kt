@@ -3,6 +3,7 @@ package io.baxtor.liftpad
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.hardware.input.InputManager
@@ -35,6 +36,7 @@ class MainActivity : Activity(), InputManager.InputDeviceListener {
     private lateinit var panel: Panel
     private lateinit var tuneButton: Button
     private lateinit var testButton: Button
+    private lateinit var cameraButton: Button
     private lateinit var instruction: TextView
     private lateinit var rawLabel: TextView
     private lateinit var output: TextView
@@ -106,7 +108,7 @@ class MainActivity : Activity(), InputManager.InputDeviceListener {
         titleRow.setPadding(dp(17), dp(if (compact) 3 else 10), dp(16), dp(if (compact) 3 else 8))
         titleRow.addView(ImageView(this).apply { setImageResource(io.baxtor.liftpad.R.drawable.mark) }, dp(36), dp(36))
         titleRow.gap(10)
-        titleRow.addView(text("Liftpad", 23, light, true), weighted())
+        titleRow.addView(text("Liftpad Lab", 23, light, true), weighted())
         status = text("PREVIEW", 11, mint, true).apply {
             background = shape(0xff183a38.toInt(), 9)
             letterSpacing = .06f
@@ -187,12 +189,22 @@ class MainActivity : Activity(), InputManager.InputDeviceListener {
         val actions = stack(true)
         actions.setPadding(dp(16),dp(if (compact) 3 else 7),dp(16),dp(if (compact) 4 else 12))
         tuneButton = action("Tune", edge, light) { tune() }
-        actions.addView(tuneButton, dp(93), dp(49))
+        actions.addView(tuneButton, dp(68), dp(49))
         actions.gap()
-        testButton = action("Bench test", mint, bg) {
+        testButton = action("Bench test", edge, light) {
             if (link == null) confirmBench() else endBench("Stopped. Preview is offline.")
         }
+        cameraButton = action("Camera check", mint, bg) {
+            if (link == null) startActivity(Intent(this, CameraActivity::class.java))
+        }
+        for (b in listOf(tuneButton, testButton, cameraButton)) {
+            b.setPadding(dp(4), 0, dp(4), 0)
+            b.setAutoSizeTextTypeUniformWithConfiguration(11, 15, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+            b.maxLines = 1
+        }
         actions.addView(testButton, weighted(49))
+        actions.gap(9)
+        actions.addView(cameraButton, weighted(49))
         root.addView(actions, fill())
         setContentView(root)
         render()
@@ -245,7 +257,10 @@ class MainActivity : Activity(), InputManager.InputDeviceListener {
         tuneButton.isEnabled = session == null
         tuneButton.alpha = if (session == null) 1f else .4f
         testButton.text = if (session == null) "Bench test" else "Stop test"
-        testButton.backgroundTintList = android.content.res.ColorStateList.valueOf(if (session == null) mint else amber)
+        cameraButton.isEnabled = session == null
+        cameraButton.alpha = if (session == null) 1f else .35f
+        testButton.backgroundTintList = android.content.res.ColorStateList.valueOf(if (session == null) edge else amber)
+        testButton.setTextColor(if (session == null) light else bg)
     }
 
     private fun dialogBody() = stack().apply { setPadding(dp(22),dp(14),dp(22),dp(4)) }

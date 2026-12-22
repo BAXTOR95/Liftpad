@@ -1,5 +1,6 @@
 package io.baxtor.liftpad
 
+import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -65,6 +66,9 @@ class PreviewTest {
         checks[0].performClick()
         assertTrue(dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled)
         dialog.dismiss()
+        label("Camera check").performClick()
+        val camera = shadowOf(lifecycle.get()).nextStartedActivity
+        assertEquals(CameraActivity::class.java.name,camera.component?.className)
         lifecycle.pause().stop().destroy()
     }
     @Config(qualifiers = "w412dp-h892dp-port-mdpi")
@@ -93,5 +97,91 @@ class PreviewTest {
         assertEquals(Pad(.25f,-.75f,-.5f,0f,.1f,.8f), pad)
         val mapped = Mixer.map(pad, Tuning())
         assertTrue(mapped.strafe > 0 && mapped.turn < 0 && mapped.forward > 0 && mapped.lift > 0)
+    }
+
+    @Config(qualifiers = "w412dp-h892dp-port-mdpi")
+    @Test fun cameraCaptureAndSaveWithZeroFrames() {
+        val lifecycle = Robolectric.buildActivity(CameraActivity::class.java).setup()
+        val activity = lifecycle.get()
+        val root = activity.window.decorView
+        val loop = shadowOf(Looper.getMainLooper())
+        loop.idle()
+        fun find(name: String) = children(root).filterIsInstance<TextView>().first { it.text.toString() == name }
+        val check = children(root).filterIsInstance<CheckBox>().single()
+        assertFalse(find("Start check").isEnabled)
+        snapshot(root,"camera")
+        check.performClick()
+        assertTrue(find("Start check").isEnabled)
+        val trace = FeedTrace()
+        activity.showResult(ProbeResult(trace,trace.stats(10000),ProbeEnd.FINISHED))
+        loop.idle()
+        assertFalse(check.isChecked)
+        assertTrue(find("STOPPED").isShown)
+        assertFalse(find("Start check").isEnabled)
+        val random = kotlin.random.Random(84)
+        repeat(870) { i ->
+            val n = random.nextInt(140,1340)
+            trace.record(ByteArray(n) { 42 },n,7080,i * 11490L)
+        }
+        activity.showResult(ProbeResult(trace,trace.stats(10000),ProbeEnd.FINISHED))
+        loop.idle()
+        assertTrue(find("Save ZIP").isEnabled)
+        assertFalse(check.isShown)
+        assertTrue(find("870").isShown)
+        assertTrue(find("CAPTURED").isShown)
+        snapshot(root,"captured")
+        find("Save ZIP").performClick()
+        val shadow = shadowOf(activity)
+        val create = shadow.nextStartedActivityForResult
+        assertEquals(android.content.Intent.ACTION_CREATE_DOCUMENT,create.intent.action)
+        assertEquals("application/zip",create.intent.type)
+        assertEquals("Liftpad-camera.zip",create.intent.getStringExtra(android.content.Intent.EXTRA_TITLE))
+        shadow.callOnActivityResult(create.requestCode,Activity.RESULT_CANCELED,null)
+        assertTrue(find("Save ZIP").isEnabled)
+        find("Save ZIP").performClick()
+        val second = shadow.nextStartedActivityForResult
+        val dest = android.net.Uri.parse("content://local.test/camera.zip")
+        val buffer = java.io.ByteArrayOutputStream()
+        shadowOf(activity.contentResolver).registerOutputStreamSupplier(dest) { buffer }
+        shadow.callOnActivityResult(second.requestCode, Activity.RESULT_OK, android.content.Intent().setData(dest))
+        val deadline = System.nanoTime() + 4_000_000_000L
+        while (System.nanoTime() < deadline) {
+            loop.idle()
+            if (children(root).filterIsInstance<TextView>().any { it.text.toString() == "SAVED" }) break
+            Thread.sleep(10)
+        }
+        assertTrue(find("SAVED").isShown)
+        assertTrue(buffer.size() > 0)
+        java.util.zip.ZipInputStream(buffer.toByteArray().inputStream()).use { zip ->
+            assertEquals("summary.json",zip.nextEntry.name)
+            val summary = org.json.JSONObject(String(zip.readBytes()))
+            assertEquals(870,summary.getInt("packets"))
+            assertEquals(0,summary.getInt("decoded_frames"))
+            assertEquals(0,summary.getInt("control_packets"))
+        }
+        find("Clear").performClick()
+        assertTrue(check.isShown)
+        assertFalse(find("Start check").isEnabled)
+        lifecycle.pause().stop().destroy()
+    }
+
+    @Test fun decodesSplitJpegOnAndroid() {
+        val bitmap = Bitmap.createBitmap(110,70,Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(0xff368a71.toInt())
+        val bytes = java.io.ByteArrayOutputStream()
+        assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG,85,bytes))
+        val jpg = bytes.toByteArray()
+        val trace = FeedTrace()
+        val a = byteArrayOf(23,0,0,9) + jpg.copyOfRange(0,120)
+        val b = byteArrayOf(23,1,1,9) + jpg.copyOfRange(120,jpg.size) + byteArrayOf(0,0)
+        assertNull(trace.record(a,a.size,7080,1000))
+        val frame = trace.record(b,b.size,7080,2000)!!
+        assertArrayEquals(jpg,frame)
+        val result = decodePreview(frame)!!
+        assertEquals(110,result.width)
+        assertEquals(70,result.height)
+        trace.decoded()
+        assertEquals("JPEG video decoded", trace.stats(200).hint)
+        assertNull(decodePreview(byteArrayOf(-1,-40,-1,-39)))
     }
 }

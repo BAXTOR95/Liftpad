@@ -2,8 +2,9 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-feature android:name="android.hardware.gamepad" android:required="false"/>
-    <application android:label="Liftpad" android:allowBackup="false"
+    <application android:label="Liftpad Lab" android:allowBackup="false"
         android:icon="@drawable/mark" android:theme="@style/AppTheme">
+        <activity android:name=".CameraActivity" android:exported="false" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"/>
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
