@@ -12,7 +12,7 @@ internal class TriggerSession(private val tuning: Tuning) {
         const val CENTER_PACKETS = 25
         const val IDLE_MS = 30_000L
         // Independent last resort if a cycle ever fails to advance.
-        const val MAX_CYCLE_MS = TriggerCycle.ACTIVE_LIMIT + TriggerCycle.ACTION + TriggerCycle.VERIFY_MS + 500L
+        const val MAX_CYCLE_MS = TriggerCycle.ACTIVE_LIMIT + TriggerCycle.BACKUP_MS + 500L
     }
     private val reply = AtomicReference<TriggerOutput?>(null)
     private val started = AtomicBoolean(false)

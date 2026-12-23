@@ -3,7 +3,7 @@ package io.baxtor.liftpad
 import org.junit.Assert.*
 import org.junit.Test
 
-/** Synthetic controller events and small timing variations consistent with three reports.
+/** Synthetic controller events and small timing variations based on the reports.
  * These do not estimate what the pilot saw, or whether a motor responded. No I/O. */
 class TriggerReplayTest {
     private fun rehearse(first: Long, stick: Long, launch: Long? = null, manual: Boolean = false): TriggerSession {
@@ -64,8 +64,46 @@ class TriggerReplayTest {
         val session = rehearse(7060,15840,18040,true)
         val report = session.log.summary(254)
         assertEquals("L2 requested landing",session.log.headline())
+        // Land now caps each burst at 25 even when the next tick comes slightly early.
         for (s in listOf("Land +3.96 s","Stop +5.84 s","Controls  621","Neutral before launch  451",
-            "Takeoff  26","Land  26","Stop  24","Mismatches  0")) assertTrue(report, s in report)
+            "Takeoff  26","Land  25","Stop  24","Mismatches  0")) assertTrue(report, s in report)
+    }
+
+    @Test fun l2ReleaseInFirstBurstReproducesTheUnconfirmed050Report() {
+        val run = TriggerSession(Tuning())
+        run.log.record(0,7070,7080,Wire.hello())
+        val frames = mutableListOf<ByteArray>()
+        var now = 0L
+        run.run({ now },{
+            now += it
+            // An example jitter pattern consistent with the rounded totals, not a wire trace.
+            now += when (now) {
+                1000L -> 5L
+                16520L, 24600L -> 2L
+                19560L -> 3L
+                else -> 0L
+            }
+        },{false},{true},{it >= 520L},{true},{
+            Sample(when (now) {
+                in 14480L until 14720L -> Pad(rightX=.7f)
+                in 15920L..16900L -> Pad(r2=1f)
+                in 18960L..19800L -> Pad(l2=1f)
+                else -> Pad()
+            },now)
+        },{
+            frames.add(it)
+            run.log.record(now,7060,7080,it)
+        })
+        assertEquals("Motor stop unconfirmed",run.reason)
+        val report = run.log.summary(211)
+        for (s in listOf("Camera only  0.52 s","Startup to stick  14.72 s","Stick centered  14.20 s",
+            "Centered  16.00 s","Neutral before launch  400","Land +3.04 s","Stop +8.08 s",
+            "Land bursts  1","Land to stop  5.04 s","Takeoff  26","Land  25","Stop  24",
+            "Longest gap  45 ms","Controls  626","Mismatches  0")) assertTrue(report,s in report)
+        val land = frames.indexOfFirst { it[10].toInt()==2 }
+        assertEquals(476,land)
+        assertTrue(frames.subList(land+25,602).all { it.contentEquals(Wire.frame(Channels())) })
+        assertTrue(frames.takeLast(24).all { it[10].toInt()==4 })
     }
 
     @Test fun practiceWaitsForL2AndLiveClockStartsAtFirstRequest() {

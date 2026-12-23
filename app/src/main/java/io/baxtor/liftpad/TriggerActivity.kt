@@ -154,7 +154,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         }
         guide("R2",blue,"Hold fully for 0.6 s to request takeoff. Then release.")
         guide("R2 / L2",light,"Squeeze lightly to climb or descend. Release both to center.")
-        guide("L2",mint,"Hold fully for 0.6 s to request landing.")
+        guide("L2",mint,"Hold fully for 0.6 s to land. Keep holding for one more request, then release at the prompt.")
         instructions.addView(label("Practice is untimed. In a motor test, landing starts by 6 s. Confirm only if all motors stop. The link then stays open for another run. Circle ends the test.",13,muted),fill())
         body.addView(instructions,fill())
         monitor = ImageView(this).apply {
@@ -336,12 +336,19 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
                 else "Keep the sticks centered. Hold R2 fully for 0.6 seconds."
             Phase.HOLD_R2 -> "Keep holding R2" to "Release now to cancel the takeoff request."
             Phase.START -> "Release R2" to "Takeoff requested. Get ready to hold L2."
-            Phase.ACTIVE -> if (live) "Hold L2 to land" to "Release R2 and hold L2 fully for 0.6 s. Release when the landing request appears."
+            Phase.ACTIVE -> if (live) "Hold L2 to land" to "Release R2. Hold L2 fully for 0.6 s to land. Keep holding for a second request."
                 else "Practice at your pace" to "Gently squeeze R2 or L2. To land, release R2 and hold L2 fully for 0.6 s."
-            Phase.HOLD_L2 -> "Keep holding L2" to "Release when the landing request appears."
-            Phase.LAND -> "Landing request" to if (live)
-                "${result.landCause?.label ?: "Landing"}. Release both triggers. Watch all four motors from a distance."
-                else "Release both triggers to finish practice."
+            Phase.HOLD_L2 -> "Keep holding L2" to "Holding through the first request allows one more. Release if all motors stop."
+            Phase.LAND -> when (result.landStep) {
+                LandStep.HOLD_FOR_SECOND -> "Landing request" to
+                    "Keep L2 held for one more request. If all motors stop, release now."
+                LandStep.SECOND -> "Release L2" to if (live)
+                    "Second landing request. If motors keep spinning, press Circle now."
+                    else "Second practice request. Release both triggers."
+                LandStep.SINGLE -> "Landing request" to if (live)
+                    "${result.landCause?.label ?: "Landing"}. Release both triggers. Watch all four motors from a distance."
+                    else "Release both triggers to finish practice."
+            }
             Phase.VERIFY -> "Check all four motors" to if (sample.raw.centered())
                 "Still spinning? Press Circle now. Only confirm if every motor has stopped."
                 else "Release both triggers and sticks. If any motor is spinning, press Circle now."
@@ -360,11 +367,11 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
             phase == Phase.ACTIVE || phase == Phase.HOLD_L2 || phase == Phase.STANDBY -> mint
             else -> light
         })
-        val timed = live && phase in listOf(Phase.START,Phase.ACTIVE,Phase.HOLD_L2,Phase.VERIFY)
+        val timed = live && phase in listOf(Phase.START,Phase.ACTIVE,Phase.HOLD_L2,Phase.LAND,Phase.VERIFY)
         deadline.visibility = if (timed) View.VISIBLE else View.GONE
         if (timed) {
             val tenths = (result.remainingMs+99)/100
-            val timer = if (phase == Phase.VERIFY) "Backup stop in " else "Landing timer   "
+            val timer = if (phase == Phase.VERIFY || phase == Phase.LAND) "Backup stop in " else "Landing timer   "
             deadline.text = "$timer${tenths/10}.${tenths%10} s"
         }
         val setup = phase in listOf(Phase.CHECK_STICK,Phase.RECENTER,Phase.CENTER,Phase.READY,Phase.HOLD_R2)

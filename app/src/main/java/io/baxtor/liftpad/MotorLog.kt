@@ -17,6 +17,8 @@ internal class MotorLog {
     private var confirmations = 0
     private val history = ArrayDeque<String>()
     private var landTime = -1L
+    private var landBursts = 0
+    private var previousLand = false
     private var stopTime = -1L
     var stickCenteredAt = -1L
     var landCause: LandCause? = null
@@ -50,6 +52,9 @@ internal class MotorLog {
         previous = at
         total++
         if (source != 7060 || dest != 7080 || !Wire.valid(data)) { different++; return }
+        val isLand = data.contentEquals(reference[2])
+        if (isLand && !previousLand) landBursts++
+        previousLand = isLand
         when {
             data.contentEquals(reference[0]) -> if (launch < 0) centered++
             data.contentEquals(reference[1]) -> {
@@ -58,12 +63,13 @@ internal class MotorLog {
                     if (observed >= 0) landCause = null
                     launch = at
                     landTime = -1L
+                    landBursts = 0
                     observed = -1L
                     cycles++
                 }
                 take++
             }
-            data.contentEquals(reference[2]) -> { if (landTime < 0) landTime = at; land++ }
+            isLand -> { if (landTime < 0) landTime = at; land++ }
             data.contentEquals(reference[3]) -> { if (stopTime < 0) stopTime = at; stop++ }
             // After launch a partial trigger may change one height field by up to 12.
             data[10].toInt() != 0 || launch < 0 || data[6] != 128.toByte() || data[9] != 128.toByte() ||
@@ -80,7 +86,8 @@ internal class MotorLog {
         observed = at
         confirmations++
         if (history.size == 3) history.removeFirst()
-        history.addLast("Run $cycles   ·   ${landCause?.label ?: "Land"} +${delay(launch,landTime)}   ·   Checked +${delay(launch,at)}")
+        val repeated = if (landBursts > 1) "   ·   $landBursts bursts" else ""
+        history.addLast("Run $cycles   ·   ${landCause?.label ?: "Land"} +${delay(launch,landTime)}   ·   Checked +${delay(launch,at)}$repeated")
     }
 
     fun headline(): String = when {
@@ -109,13 +116,20 @@ internal class MotorLog {
                 append("\nFrom takeoff    ")
                 append(if (landTime >= 0) "Land +${delay(launch,landTime)}" else "No land")
                 append(if (stopTime >= 0) "    ·    Stop +${delay(launch,stopTime)}" else "    ·    No stop sent")
+                if (landTime >= 0) {
+                    append("\nLand bursts  $landBursts")
+                    if (stopTime >= 0) append("    ·    Land to stop  ${delay(landTime,stopTime)}")
+                }
                 append("\n\n")
             }
             append("Camera frames  $frames    ·    Controls  $total")
             if (hello < 0) { append("\nNo startup packet sent."); return@buildString }
             if (first < 0) { append("\nNo controls sent."); return@buildString }
             append("\nUDP  $videoPort / $controlPort  →  $destination")
-            if (stickCenteredAt >= first) append("\nStick centered  ${delay(first,stickCenteredAt)} into controls")
+            if (stickCenteredAt >= first) {
+                append("\nStartup to stick  ${delay(hello,stickCenteredAt)}")
+                append("\nStick centered  ${delay(first,stickCenteredAt)} into controls")
+            }
             append("\nCamera only  ${delay(hello,first)}")
             if (firstLaunch >= 0) append("    ·    Centered  ${delay(first,firstLaunch)}")
             append(if (launch >= 0) "\nNeutral before launch  $centered" else "\nNeutral packets  $centered")

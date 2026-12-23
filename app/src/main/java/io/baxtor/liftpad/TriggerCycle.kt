@@ -14,6 +14,8 @@ internal enum class LandCause(val label: String) {
     L2("L2 hold"), TIMER("6 s timer"), BOTH("L2 and timer together")
 }
 
+internal enum class LandStep { SINGLE, HOLD_FOR_SECOND, SECOND }
+
 internal data class TriggerOutput(
     val phase: Phase,
     val command: MotorCommand = MotorCommand.NONE,
@@ -21,7 +23,8 @@ internal data class TriggerOutput(
     val progress: Float = 0f,
     val remainingMs: Long = 0L,
     val landCause: LandCause? = null,
-    val round: Int = 0
+    val round: Int = 0,
+    val landStep: LandStep = LandStep.SINGLE
 ) {
     fun packet(): ByteArray {
         require(command == MotorCommand.NONE || channels == Channels())
@@ -40,7 +43,8 @@ internal class TriggerCycle(private val tuning: Tuning, private val practiceOnly
         const val ACTION = 1000L
         const val ACTIVE_LIMIT = 6000L
         const val SETTLE = 800L // Offline animation only
-        const val VERIFY_MS = 4000L
+        const val BACKUP_MS = 5000L // From the first landing request, including both bursts.
+        private const val LAND_PACKETS = 25
         private const val FULL = .85f
         private const val RELEASED = .05f
     }
@@ -54,6 +58,10 @@ internal class TriggerCycle(private val tuning: Tuning, private val practiceOnly
     private var lastNeutral = -1L
     private var holding = -1L
     private var landCause: LandCause? = null
+    private var firstLand = -1L
+    private var step = LandStep.SINGLE
+    private var burstCount = 0
+    private var separated = false
 
     private fun enter(next: Phase, now: Long) {
         if (phase != next) { phase = next; since = now }
@@ -61,8 +69,41 @@ internal class TriggerCycle(private val tuning: Tuning, private val practiceOnly
 
     private fun command(now: Long, action: MotorCommand) =
         TriggerOutput(phase, action, progress = ((now - since) / ACTION.toFloat()).coerceIn(0f,1f),
-            remainingMs = if (action == MotorCommand.TAKEOFF) timeLeft(now) else 0L,
-            landCause = if (action == MotorCommand.LAND) landCause else null)
+            remainingMs = if (action == MotorCommand.TAKEOFF) timeLeft(now) else 0L)
+
+    // The reference capture has 25 land frames, one centered frame and 25 land frames.
+    // This is a deliberate controller gesture. The capture doesn't identify touch duration.
+    private fun landing(now: Long, s: Sample): TriggerOutput {
+        val remaining = BACKUP_MS - (now - firstLand)
+        if (!practiceOnly && remaining <= 0L) {
+            enter(Phase.STOP,now)
+            return command(now,MotorCommand.STOP)
+        }
+        if (phase == Phase.LAND) {
+            // A release, combined input or expired event permanently cancels the option.
+            // A steady Android trigger may report only its initial press.
+            val pad = s.raw
+            if (step == LandStep.HOLD_FOR_SECOND && (pad.l2 < FULL || pad.r2 > RELEASED ||
+                    !pad.copy(l2=0f).centered() || now - s.lastEvent !in 0L..1800L ||
+                    now - firstLand > 1200L)) step = LandStep.SINGLE
+            if (separated && step == LandStep.HOLD_FOR_SECOND) {
+                step = LandStep.SECOND
+                since = now
+                burstCount = 0
+            }
+            if (burstCount < LAND_PACKETS && now - since < ACTION) {
+                burstCount++
+                return TriggerOutput(phase,MotorCommand.LAND,progress=burstCount/LAND_PACKETS.toFloat(),
+                    remainingMs=remaining,landCause=landCause,landStep=step)
+            }
+            if (step == LandStep.HOLD_FOR_SECOND) {
+                separated = true
+                return TriggerOutput(phase,progress=1f,remainingMs=remaining,landCause=landCause,landStep=step)
+            }
+            enter(if (practiceOnly) Phase.SETTLE else Phase.VERIFY, now)
+        }
+        return TriggerOutput(phase,remainingMs=remaining,landCause=landCause,landStep=step)
+    }
 
     private fun timeLeft(now: Long) =
         if (practiceOnly) 0L else (ACTIVE_LIMIT - (now-started)).coerceAtLeast(0L)
@@ -123,16 +164,9 @@ internal class TriggerCycle(private val tuning: Tuning, private val practiceOnly
         // Loss of readiness after the takeoff request is terminal. Never try to relaunch.
         if (!ready || !valid) enter(Phase.STOP, now)
         if (phase == Phase.STOP) return command(now, MotorCommand.STOP)
-        if (phase == Phase.LAND && now - since >= ACTION)
-            enter(if (practiceOnly) Phase.SETTLE else Phase.VERIFY, now)
-        if (phase == Phase.VERIFY) {
-            val remaining = VERIFY_MS - (now - since)
-            if (remaining > 0L) return TriggerOutput(phase, remainingMs = remaining, landCause = landCause)
-            enter(Phase.STOP, now)
-        }
+        if (phase == Phase.LAND || phase == Phase.VERIFY) return landing(now,s)
         if (phase == Phase.SETTLE && now - since >= SETTLE) enter(Phase.STOP, now)
         if (phase == Phase.STOP) return command(now, MotorCommand.STOP)
-        if (phase == Phase.LAND) return command(now, MotorCommand.LAND)
         if (phase == Phase.SETTLE) return TriggerOutput(phase)
 
         val left = pad.l2 >= FULL && pad.r2 <= RELEASED && s.lastEvent > started
@@ -146,8 +180,10 @@ internal class TriggerCycle(private val tuning: Tuning, private val practiceOnly
                 held -> LandCause.L2
                 else -> LandCause.TIMER
             }
+            firstLand = now
+            if (landCause == LandCause.L2) step = LandStep.HOLD_FOR_SECOND
             enter(Phase.LAND, now)
-            return command(now, MotorCommand.LAND)
+            return landing(now,s)
         }
         if (pad.r2 <= RELEASED && s.lastEvent > started) released = true
         if (phase == Phase.START && now - started < ACTION && !left) return command(now,MotorCommand.TAKEOFF)

@@ -20,18 +20,18 @@ class MotorLogTest {
             session.run({now},{
                 now += it
                 if (now == landTick) now += 6L
-                if (manual && now == landTick+1040L) now += 1L
+                if (!manual && now == landTick+TriggerCycle.BACKUP_MS) now += 6L
             },{false},{true},{it>=7060L},{true},{
                 Sample(when {
                     now in 12600L..13000L -> Pad(rightX=.7f)
                     now in (launch-600L)..(launch+300L) -> Pad(r2=1f)
-                    manual && now >= landTick-600L -> Pad(l2=1f)
+                    manual && now in landTick-600L..landTick+200L -> Pad(l2=1f)
                     else -> Pad()
                 },now)
             },{log.record(now,7060,7080,it)})
             val report = log.summary(174)
-            for (s in listOf("Controls  494","Neutral before launch  194","Takeoff  25",
-                "Land  26","Stop  24","Longest gap  46 ms","Mismatches  0","7.06 s","7.76 s"))
+            for (s in listOf("Controls  493","Neutral before launch  194","Takeoff  25",
+                "Land  25","Land bursts  1","Stop  24","Longest gap  46 ms","Mismatches  0","7.06 s","7.76 s"))
                 assertTrue(report,report.contains(s))
             assertEquals(if (manual) LandCause.L2 else LandCause.TIMER,log.landCause)
             assertTrue(report,report.contains(if (manual) "L2 hold" else "6 s timer"))

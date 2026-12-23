@@ -95,6 +95,20 @@ class CaptureTest {
             single++
         }
         assertEquals(532,single)
+        // A pair of consecutive landing bursts in the stock capture at 21.346 s.
+        // No inference about the number of taps or the response of the motors.
+        val cycle = TriggerCycle(Tuning())
+        fun step(at:Long,pad:Pad) = cycle.next(at,Sample(pad,at)).packet()
+        step(0,Pad())
+        step(40,Pad(r2=1f))
+        step(640,Pad(r2=1f))
+        step(1680,Pad())
+        step(2000,Pad(l2=1f))
+        for (i in 0 until 51) {
+            val actual=step(2600L+i*Wire.PERIOD_MS,Pad(l2=1f))
+            assertArrayEquals("landing packet $i",controls[528+i],actual)
+        }
+        assertArrayEquals(controls[579],step(4640,Pad()))
         assertEquals(35,controls.count { frame -> (6..9).any { (frame[it].toInt() and 255)!=128 } })
         val finalLaunch = controls.indexOfLast { it[10].toInt()==1 }
         val finalStop = controls.indexOfFirst { it[10].toInt()==4 }

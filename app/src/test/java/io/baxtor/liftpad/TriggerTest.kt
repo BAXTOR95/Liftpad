@@ -85,6 +85,17 @@ class TriggerTest {
         assertEquals(MotorCommand.STOP,c.next(6610,Sample(up,6610)).command)
     }
 
+    @Test fun unchangedAnalogPressCanRepeatOnceWithoutNewMotionEvents() {
+        val c = started()
+        c.next(1800,Sample(neutral,1800))
+        val held=Sample(down,2000)
+        val outputs=(0..145).map { c.next(2000L+it*40L,held) }
+        assertEquals(50,outputs.count { it.command==MotorCommand.LAND })
+        assertEquals(25,outputs.count { it.landStep==LandStep.SECOND && it.command==MotorCommand.LAND })
+        assertEquals(140,outputs.indexOfFirst { it.phase==Phase.STOP })
+        assertTrue(outputs.takeLast(6).all { it.command==MotorCommand.STOP })
+    }
+
     private class Rig {
         var now=20L
         var closed=false

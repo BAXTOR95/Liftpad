@@ -138,6 +138,81 @@ class RepeatSessionTest {
         }
     }
 
+    @Test fun sustainedL2AllowsOnlyOneExtraBurstWithinTheOriginalDeadline() {
+        for (release in listOf(5240L,8000L,Long.MAX_VALUE)) {
+            val r=Rig()
+            r.play(pad={ t -> if (t in 3560L until release) Pad(l2=1f) else r.first(t) })
+            assertEquals(25,r.times(1).size)
+            assertEquals(List(25){4160L+it*40} + List(25){5200L+it*40},r.times(2))
+            assertTrue(r.frames.single{it.first==5160L}.second.contentEquals(Wire.frame(Channels())))
+            assertEquals(LandStep.SECOND,r.states[5200L]!!.landStep)
+            assertEquals(Phase.VERIFY,r.states[6200L]!!.phase)
+            assertEquals(2960L,r.states[6200L]!!.remainingMs)
+            assertEquals("Motor stop unconfirmed",r.session.reason)
+            assertTrue("Land bursts  2" in r.session.log.summary(0))
+            r.stopOnlyFrom(9160L)
+        }
+    }
+
+    @Test fun releasedOrConflictingInputCannotQueueASecondLanding() {
+        for (at in listOf(4240L,5160L,5200L)) for (cancel in listOf(
+            Pad(), Pad(l2=.5f), Pad(l2=1f,r2=1f), Pad(l2=1f,rightX=.8f))) {
+            val r=Rig()
+            r.play(pad={ t -> when {
+                t==at -> cancel
+                t>=3560L -> Pad(l2=1f)
+                else -> r.first(t)
+            }})
+            assertEquals(25,r.times(2).size)
+            r.stopOnlyFrom(9160L)
+        }
+        for (down in listOf(7600L,7800L,8240L)) {
+            val r=Rig()
+            r.play(pad={t -> when {
+                t<3500 -> r.first(t)
+                t>=down -> Pad(l2=1f)
+                else -> Pad()
+            }})
+            assertEquals(25,r.times(2).size)
+            assertEquals(8200L,r.times(2).first())
+            r.stopOnlyFrom(13200L)
+        }
+    }
+
+    @Test fun stopOrVideoLossOverridesEitherBurstAndTheSeparator() {
+        for (at in listOf(5000L,5160L,5200L,5560L)) for (cut in listOf(true,false)) {
+            val r=Rig()
+            r.play(pad={t-> if(t>=3560L) Pad(l2=1f) else r.first(t)},
+                video={ it>=200 && (cut || it<at) },
+                tick={ if(cut && now==at-40L) cancelled=true })
+            assertTrue(r.times(2).all { it<at })
+            r.stopOnlyFrom(at)
+        }
+    }
+
+    @Test fun extraBurstStillRequiresConfirmationAndDoesNotCarryOverToTheNextRun() {
+        val r=Rig()
+        r.play(pad={t -> if (t in 3560L..5400L) Pad(l2=1f) else r.twice(t) },tick={out->
+            when (now) {
+                5160L, 5640L -> assertFalse(session.respond(out))
+                6440L, 15640L -> {
+                    assertEquals(Phase.VERIFY,out.phase)
+                    assertTrue(session.respond(out))
+                }
+                16000L -> assertTrue(session.respond(out))
+            }
+        })
+        assertEquals(2,r.session.confirmed)
+        assertEquals(50,r.times(1).size)
+        assertEquals(75,r.times(2).size)
+        assertTrue(r.times(4).isEmpty())
+        assertTrue(r.frames.filter { it.first in 6200L until 8200L }
+            .all { it.second.contentEquals(Wire.frame(Channels())) })
+        val lines=r.session.log.summary(0).lines().filter { it.startsWith("Run ") }
+        assertTrue("2 bursts" in lines[0])
+        assertFalse("2 bursts" in lines[1])
+    }
+
     @Test fun noQueuedTakeoffWithHeldTriggerLeftStickOrInterruptedCheck() {
         for(mode in 0..3) {
             val r=Rig()

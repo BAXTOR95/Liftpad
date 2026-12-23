@@ -142,6 +142,10 @@ class TriggerUiTest {
             send(MotorCommand.NONE,if (cause==LandCause.L2) 42 else 125)
             log.landCause=cause
             send(MotorCommand.LAND,25)
+            if (cause == LandCause.L2) {
+                send(MotorCommand.NONE,1)
+                send(MotorCommand.LAND,25)
+            }
             send(MotorCommand.NONE,32)
             log.confirmStationary(current)
         }
@@ -158,6 +162,8 @@ class TriggerUiTest {
         val details=shown.single { it.text.contains("Mismatches  0") }
         assertTrue(details.text.contains("Takeoff  50"))
         assertTrue(details.text.contains("L2 hold"))
+        assertTrue(details.text.contains("2 bursts"))
+        assertTrue(details.text.contains("Startup to stick  5.24 s"))
         assertTrue(details.text.contains("6 s timer"))
         assertTrue(details.text.contains("Stop  0"))
         assertFalse(shown.any { it.text=="Motor test…" || it.text.startsWith("Stop motors") })
@@ -232,6 +238,24 @@ class TriggerUiTest {
         assertFalse(land.any { it.contains("Landing timer") })
         assertTrue(land.any { it.startsWith("L2 hold") })
         assertFalse("All four motors stopped" in land)
+        set(a,"sample",Sample(Pad(l2=1f),SystemClock.uptimeMillis()))
+        set(run,"sent",304)
+        val hold=show(TriggerOutput(Phase.LAND,MotorCommand.LAND,progress=.50f,remainingMs=4500,
+            landCause=LandCause.L2,landStep=LandStep.HOLD_FOR_SECOND))
+        assertTrue(hold.any { it.startsWith("Keep L2 held") })
+        assertTrue("Backup stop in 4.5 s" in hold)
+        assertFalse("All four motors stopped" in hold)
+        shot(root,"hold-land")
+        set(run,"sent",321)
+        val second=show(TriggerOutput(Phase.LAND,MotorCommand.LAND,progress=.12f,remainingMs=3840,
+            landCause=LandCause.L2,landStep=LandStep.SECOND))
+        assertTrue("Release L2" in second)
+        assertTrue("Backup stop in 3.9 s" in second)
+        assertTrue(second.any { it.contains("Circle now") })
+        assertFalse("All four motors stopped" in second)
+        shot(root,"release-land")
+        set(a,"sample",Sample())
+        set(run,"sent",356)
         val verifying=show(TriggerOutput(Phase.VERIFY,remainingMs=3200,landCause=LandCause.L2,round=1))
         assertTrue(verifying.any { it.startsWith("Video live") })
         assertTrue("Backup stop in 3.2 s" in verifying)

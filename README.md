@@ -1,12 +1,23 @@
-# Liftpad Lab 0.5.0
+# Liftpad Lab 0.5.1
 
 Liftpad Lab is a native Android app for a DualSense controller and the WiFiUFO camera drone. Use it for offline practice and motor testing with **all four propellers removed**. Never fly with this build. No reliable motor, altitude or touchdown feedback is available.
 
-The supplied APK updates the existing Lab app, including 0.4.3, using the same application ID (`io.baxtor.liftpad.lab`) and signing certificate. A local Android Studio build will generally use a different key. The original Liftpad 0.1.0 is a separate app.
+The supplied APK updates the existing Lab app, including 0.5.0, using the same application ID (`io.baxtor.liftpad.lab`) and signing certificate. A local Android Studio build will generally use a different key. The original Liftpad 0.1.0 is a separate app.
+
+## What changed in 0.5.1
+
+In the 0.5.0 bench test, the pilot reported that the motors kept turning after a single L2 landing request and stopped after the emergency command. The app sent the first land packet 3.04 seconds after requesting takeoff and the first stop packet at 8.08 seconds. The backup ended that session. This run did not test reuse after a normal landing.
+
+The original RCFPVPro recording contains two groups of 25 landing packets separated by a single centered packet, starting about 21.35 seconds into controls. It gives no indication of touch duration, altitude or motor response. Version 0.5.1 lets the pilot request this observed sequence by keeping L2 fully pressed. **This is experimental.** The app never changes a landing request into a takeoff or infers that the motors stopped.
+
+Try the new gesture in offline practice first. Release during the first request for one burst. Hold until **Release L2** for a second burst. This takes about 1.6 seconds from a full pull. The second burst runs once, even if L2 stays down. The six second timer always requests only one burst. The backup deadline stays five seconds from the first landing request. Press Circle immediately for unexpected behavior.
+
+![Simulated first landing request](docs/hold-land.png)
+![Simulated second landing request](docs/release-land.png)
 
 ## Repeating a motor test
 
-Version 0.5.0 keeps the camera and control sockets open between runs when the pilot has confirmed that the motors stopped. The app never requests another takeoff on its own. The DualSense mapping stays the same.
+Liftpad keeps the camera and control sockets open between runs when the pilot has confirmed that the motors stopped. The app never requests another takeoff on its own.
 
 | Stage | What Liftpad does | What you do |
 | --- | --- | --- |
@@ -14,8 +25,8 @@ Version 0.5.0 keeps the camera and control sockets open between runs when the pi
 | Setup | Sends neutral controls at a target interval of 40 ms for at least one second and 25 packets | Watch the physical light. Wait for the prompt. |
 | Stick check | Keeps sending neutral. A camera interruption resets the first check. | Only with a steady light, move the right stick halfway and release. This movement stays local. |
 | Ready for R2 | Requires a new trigger hold after the check | Hold R2 fully for 0.6 seconds and release at the prompt. |
-| Landing | Uses the first completed L2 hold or the six second timer, then sends landing requests for about one second | Hold L2 fully for 0.6 seconds with R2 released. Release L2 when the landing request appears. |
-| Check all four motors | Sends neutral for up to four seconds while awaiting your observation | If any motor is turning or you are unsure, press Circle immediately. Only if all four have stopped, release the controls and tap **All four motors stopped**. |
+| Landing | Uses the first completed L2 hold or the six second timer. Each request lasts about one second. | Release R2. Hold L2 fully for 0.6 s to land. For one additional request, keep holding until **Release L2**. Release early if the motors stop. |
+| Check all four motors | Sends neutral while awaiting your observation. About four seconds remain after one burst or three after two. | If any motor is turning or you are unsure, press Circle immediately. Only if all four have stopped, release the controls and tap **All four motors stopped**. |
 | Between runs | Keeps the connection open and sends neutral for up to 30 seconds before idle timeout | Tap **End session** to finish. To repeat, check that the light is still solid, move the right stick halfway, center it and wait for the next R2 prompt. |
 
 **Circle or the red stop button ends the session.** After any attempted takeoff, this starts an emergency stop sequence. If you miss the motor check, Liftpad attempts 24 emergency stop packets about five seconds after the initial landing request, compared with about 1.8 seconds in 0.4.3. Do not wait for the timer if anything looks wrong. No stop command guarantees a physical stop.
@@ -31,6 +42,8 @@ The app counts decoded camera frames and successful local sends. It keeps no vid
 | --- | --- |
 | Motor checks by pilot | Number of confirmations and runs. The last three checks show the cause of landing and times from the corresponding takeoff request. |
 | Landing request | L2 hold, 6 s timer or both on the same control tick. An unconfirmed run also lists the timing of the first land and stop sends if available. |
+| Land bursts, Land to stop | Number of separate landing requests in the unconfirmed run and time between the first landing and first emergency stop sends. |
+| Startup to stick | Time from the camera request until the first stick check finishes. This includes the pilot's reaction time. |
 | Stick centered | Time from the first centered control until the first local right stick check finished. The app cannot see the LED. |
 | UDP | Local camera and control ports, followed by the destination port. Expected values are 7070, 7060 and 7080. |
 | Camera only, Centered | Time between the local startup send and first control, then between the first control and first takeoff request. Includes time spent waiting for the pilot. |
@@ -49,7 +62,7 @@ Select **Triggers** on the controller card. Practice is untimed and offline. Wit
 | Center the sticks and hold R2 fully for 0.6 s when prompted | One takeoff request. Releasing before the hold completes cancels the request. |
 | Release R2 after the request | Return to centered controls. The first pull cannot also request a climb. |
 | Squeeze either trigger gently | R2 requests a climb, L2 requests a descent. The test uses the selected height channel only. |
-| Hold L2 fully for 0.6 s with R2 released | Request a normal landing. The pilot checks motor response in a real test. |
+| Hold L2 fully for 0.6 s with R2 released | Request landing. Keep holding through the first burst for one more request. |
 | Circle or the red stop control during a motor test | End the test early. If a takeoff transmission was attempted, send emergency stop requests. |
 
 These labels describe commands. There is no confirmation of motor state, altitude, hovering or touchdown. The supplied manual (printed page 11) describes automatic ascent to 1.5 meters for the physical controller. That behavior may differ over Wi-Fi. The camera cannot establish ground contact. Treat every real takeoff request as capable of starting the motors and launching the drone.
