@@ -11,6 +11,13 @@ import java.nio.ByteOrder
 class CaptureTest {
     private fun inspect(file: File, expected: Int, bad: Int, ordinary: Int,
                         onPacket: (Long) -> Unit = {}): List<ByteArray> {
+        val localReport = file.inputStream().use(ControlRecording::inspect)
+        assertTrue(localReport, "${expected-bad} valid controls   ·   $bad skipped" in localReport)
+        assertTrue("No new action bytes found" in localReport)
+        if (expected == 1370) {
+            for (item in listOf("01   Takeoff   ×267","02   Land   ×241","04   Emergency stop   ×24"))
+                assertTrue(localReport,item in localReport)
+        }
         val controls = mutableListOf<ByteArray>()
         val src = ByteBuffer.wrap(file.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
         require(src.int == 0xa1b2c3d4.toInt())

@@ -3,7 +3,7 @@ package io.baxtor.liftpad
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-internal enum class PilotChoice { CHECK_OR_END, NEVER_SPUN, RAPID_BLINK, NO_RAPID_BLINK }
+internal enum class PilotChoice { CHECK_OR_END, NEVER_SPUN, RAPID_BLINK, NO_RAPID_BLINK, RECONNECT }
 
 /** One foreground Wi-Fi connection. Only a human can observe the light and the motors.
  * The sender owns all state transitions. UI responses are tied to the displayed cycle. */
@@ -17,6 +17,10 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
         const val CENTER_PACKETS = 25
         const val IDLE_MS = 30_000L
         const val STOP_PACKETS = 24
+        // e88pilot sends a single handshake burst 1.7 s after a one-shot stop.
+        // Our stop lasts 24 packets. Measure from the last successful send.
+        const val RECONNECT_DELAY = 1700L
+        const val RECONNECT_COPIES = 3
         // Only the timed test has a maximum run length. Fault checks apply in both modes.
         const val MAX_TIMED_CYCLE_MS = TriggerCycle.ACTIVE_LIMIT + TriggerCycle.BACKUP_MS + 500L
     }
@@ -65,10 +69,12 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
         val current = latest
         if (stopPending || shown.round <= 0 || !shown.matches(current)) return false
         val allowed = when (choice) {
-            PilotChoice.CHECK_OR_END -> shown.phase in listOf(Phase.VERIFY,Phase.CHECK_STOP,Phase.CHECK_LINK,Phase.STANDBY)
+            PilotChoice.CHECK_OR_END -> shown.phase == Phase.VERIFY || shown.phase == Phase.CHECK_STOP || shown.phase.idleExit
             PilotChoice.NEVER_SPUN -> shown.round > confirmed &&
                 (shown.phase == Phase.VERIFY || shown.phase == Phase.CHECK_STOP)
-            PilotChoice.RAPID_BLINK, PilotChoice.NO_RAPID_BLINK -> shown.phase == Phase.CHECK_LINK
+            PilotChoice.RAPID_BLINK, PilotChoice.NO_RAPID_BLINK -> shown.phase.linkChoice
+            PilotChoice.RECONNECT -> !timed && current.phase == Phase.CHECK_LINK &&
+                shown.reconnectWaitMs == 0L && current.reconnectWaitMs == 0L && current.remainingMs > CENTER_MS
         }
         return allowed && reply.compareAndSet(null, Reply(shown,choice))
     }
@@ -76,7 +82,8 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
     fun run(
         clock: () -> Long, pause: (Long) -> Unit, closed: () -> Boolean,
         routeOk: () -> Boolean, videoOk: (Long) -> Boolean, uiOk: (Long) -> Boolean,
-        input: () -> Sample, write: (ByteArray) -> Unit
+        input: () -> Sample, write: (ByteArray) -> Unit,
+        writeHello: (ByteArray) -> Unit = { error("No video socket for reconnect") }
     ) {
         check(started.compareAndSet(false,true))
         val start = clock()
@@ -94,6 +101,8 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
         var stopOrigin: StopOrigin? = null
         var stopRemaining = 0
         var checkingLink = false
+        var reconnectAllowedAt = Long.MAX_VALUE
+        var reconnectedAt = -1L
         var cycle = TriggerCycle(tuning,mode)
         val stick = StickCheck()
         try {
@@ -139,6 +148,8 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                     // Never run the old cycle again, even if the pilot was already between runs.
                     stopOrigin = emergency
                     checkingLink = false
+                    reconnectAllowedAt = Long.MAX_VALUE
+                    reconnectedAt = -1L
                     stopRemaining = STOP_PACKETS
                     stopId++
                     idleDeadline = Long.MAX_VALUE
@@ -146,7 +157,7 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                     cycle = TriggerCycle(tuning,mode)
                     landing = false
                 }
-                if (stopOrigin == null && !active && confirmed > 0 && response != null) {
+                if (stopOrigin == null && !active && confirmed > 0 && response != null && !stopPending) {
                     when (response.choice) {
                         PilotChoice.CHECK_OR_END, PilotChoice.RAPID_BLINK -> {
                             cleanExit = true
@@ -154,10 +165,31 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                                 "Rapid blinking reported after stop" else "Session ended"
                             break
                         }
+                        PilotChoice.RECONNECT -> if (checkingLink && !timed && reconnectedAt < 0 &&
+                            now >= reconnectAllowedAt && now + CENTER_MS < idleDeadline && controls.raw.centered()) {
+                            // One pilot action, no delayed worker, no periodic hello. Keep
+                            // the same route and sockets. Never enqueue a movement command.
+                            if (!routeOk()) { reason = "Wi-Fi changed"; break }
+                            stick.reset()
+                            cycle = TriggerCycle(tuning,mode)
+                            log.noteReconnect(now)
+                            for (i in 1..RECONNECT_COPIES) {
+                                val at = clock()
+                                if (closed() || stopPending || at - now !in 0L..100L ||
+                                    !uiOk(at) || !videoOk(at) || !input().raw.centered()) break
+                                writeHello(Wire.hello())
+                                if (i == RECONNECT_COPIES) reconnectedAt = clock()
+                            }
+                            if (stopPending) continue
+                            if (reconnectedAt < 0) { reason = "Reconnect interrupted"; break }
+                            stableAt = reconnectedAt
+                            warmPackets = 0
+                        }
                         PilotChoice.NO_RAPID_BLINK -> if (checkingLink && controls.raw.centered()) {
                             // A light observation cannot restore control. Require the entire
                             // local stick and Triangle sequence again, with no extra time.
                             checkingLink = false
+                            if (reconnectedAt >= 0) log.noteLightCheck()
                             stick.reset()
                         }
                         PilotChoice.NEVER_SPUN -> Unit
@@ -175,7 +207,11 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                     stopRemaining > 0 -> TriggerOutput(Phase.STOPPING,MotorCommand.STOP,
                         progress=(STOP_PACKETS-stopRemaining+1)/STOP_PACKETS.toFloat(),stopOrigin=stopOrigin)
                     stopOrigin != null -> TriggerOutput(Phase.CHECK_STOP,stopOrigin=stopOrigin)
-                    checkingLink -> TriggerOutput(Phase.CHECK_LINK)
+                    checkingLink && reconnectedAt < 0 -> TriggerOutput(Phase.CHECK_LINK,
+                        reconnectWaitMs = (reconnectAllowedAt - now).coerceAtLeast(0))
+                    checkingLink && (stable < CENTER_MS || warmPackets < CENTER_PACKETS) ->
+                        TriggerOutput(Phase.RECONNECTING)
+                    checkingLink -> TriggerOutput(Phase.RECHECK_LINK)
                     !video -> TriggerOutput(Phase.WAITING, remainingMs = idleDeadline-now)
                     stable < CENTER_MS || warmPackets < CENTER_PACKETS -> TriggerOutput(Phase.NEUTRAL,
                         progress = minOf(stable/CENTER_MS.toFloat(), warmPackets/CENTER_PACKETS.toFloat()),
@@ -223,7 +259,9 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                     idleDeadline = now + IDLE_MS
                     stick.reset()
                     cycle = TriggerCycle(tuning,mode)
-                    output = TriggerOutput(if (checkingLink) Phase.CHECK_LINK else Phase.STANDBY)
+                    output = if (checkingLink) TriggerOutput(Phase.CHECK_LINK,
+                        reconnectWaitMs = (reconnectAllowedAt - now).coerceAtLeast(0))
+                        else TriggerOutput(Phase.STANDBY)
                 }
                 val takeoff = output.command == MotorCommand.TAKEOFF
                 if (!active && !takeoff && stopOrigin == null && output.phase !in listOf(Phase.NEUTRAL,Phase.WAITING))
@@ -254,6 +292,7 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                 if (output.command == MotorCommand.STOP) {
                     if (stopRemaining == STOP_PACKETS) log.noteEmergency(checkNotNull(stopOrigin))
                     stopRemaining--
+                    if (stopRemaining == 0) reconnectAllowedAt = clock() + RECONNECT_DELAY
                     stopSends++
                 }
                 if (video && warmPackets < CENTER_PACKETS) warmPackets++

@@ -1,10 +1,10 @@
-# Liftpad Lab 0.6.4
+# Liftpad Lab 0.7.0
 
 Liftpad Lab is a native Android app for a DualSense controller and the WiFiUFO camera drone. Use it for offline practice and motor testing with **all four propellers removed**. Never fly with this build. No reliable motor, altitude or touchdown feedback is available.
 
-The supplied APK updates the existing Lab app, including 0.6.3, using the same application ID (`io.baxtor.liftpad.lab`) and signing certificate. A local Android Studio build will generally use a different key. The original Liftpad 0.1.0 is a separate app.
+The supplied APK updates the existing Lab app, including 0.6.4, using the same application ID (`io.baxtor.liftpad.lab`) and signing certificate. A local Android Studio build will generally use a different key. The original Liftpad 0.1.0 is a separate app.
 
-## Manual motor test in 0.6.4
+## Manual motor test in 0.7.0
 
 **Manual is the default.** Leave **Optional timed test** unchecked. With a healthy connection and the app in the foreground, elapsed time alone never requests landing or an emergency stop during a run. Stay with the drone and keep Circle within reach. The app cannot tell whether the motors are spinning.
 
@@ -32,6 +32,26 @@ The button positions follow the [Android DualSense Edge layout](https://android.
 
 ![Offline practice](docs/triggers.png)
 ![Offline landing retry](docs/practice-retry.png)
+
+### Extra controls in offline practice
+
+In **Triggers**, try the buttons under **Extra controls** with the drone powered off. You can also tap the tiles. These previews explain the functions described for the physical remote on pages 10 and 12 of the supplied manual. They never send packets. Starting a motor test clears the previews and disables these shortcuts. Circle resets practice.
+
+| Input | What to look for |
+| --- | --- |
+| Square | Preview level calibration. The drone uses a flat, stationary position as its level reference. |
+| L1 | Toggle the headless example and move the left stick. Arrows show how travel changes for a drone facing right. With headless on, forward follows the original heading. Toggle it off to use the nose as forward. |
+| R3, then left stick | Click the right stick, then move the left stick halfway to choose a direction for a simulated 360° flip. Click R3 again to cancel before choosing. |
+
+![Offline shortcuts and headless mode example](docs/headless.png)
+
+The [e88pilot Android encoder](https://github.com/Volonid/e88pilot/blob/ef6193643df43f785b6c6f99f30c675c9a03d813/e88pilot-android/app/src/main/java/com/e88pilot/app/control/E88Protocol.kt#L27-L58) uses 26 bytes and a second action field. Its calibration bit has the same value as emergency stop on this 14 byte model. The three RCFPVPro recordings contain only action values 00 through 04. None identifies an extra command. Liftpad keeps the original takeoff, landing, stop and vertical channel settings.
+
+### Check a recording without connecting
+
+In offline practice tap **Inspect RCFPVPro recording…** and choose a local PCAPdroid file. Liftpad reads classic little endian PCAP with raw IP records and microsecond timestamps, up to 16 MiB and 100,000 records. It checks the phone's outbound IPv4 UDP controls from port 7060 to 192.168.28.1 port 7080 and ignores other traffic. It displays counts, first appearances relative to the first valid control and the ranges of channels A through D. A skipped frame is a matching control datagram with an incompatible length or a failed frame check.
+
+Compare a recording of one known app action with an idle recording. An unmapped byte is a clue. Its meaning still requires a labeled action and an independent observation of the drone. The inspector never saves, uploads, replays or binds a recorded command. It cannot establish which physical axis moved.
 
 ### Landing behavior
 
@@ -69,13 +89,17 @@ After a takeoff request, press **Circle** or tap the red button for an emergency
 
 1. Release the controls. Stay clear. If a motor keeps spinning or you are unsure, press Circle again and disconnect power when safe. Do not confirm.
 2. Only when you can see that all four motors are stationary, choose **Motors spun, now all four stopped** or **All stayed off**. The second choice records a failed start and ends the session. If the emergency occurred between runs, use **All four motors stopped**. This adds no extra run.
-3. After an emergency motor check, **Motor control unverified** blocks motion even if the camera is live. Liftpad cannot see the lights. Choose **Rapid blinking** if the light is flashing fast, or **End session** if unsure. Both end the test. No control response can be inferred from Wi-Fi, video or a particular light pattern.
-4. Only a separate **No rapid blinking** choice returns to the local stick check. It cannot send a takeoff request. The same 30 second idle limit still applies. A new right stick check and a new Triangle hold would be needed for another request. There is no automatic recovery or reset command.
+3. After a manual emergency motor check, **Motor control unverified** blocks motion even if the camera is live. If the light blinks rapidly and all four motors are still, **Reconnect once** offers one experimental handshake. Leave the controls centered. The button becomes available at least 1.7 seconds after the last emergency packet. **End session** remains available if you are unsure.
+4. After **Reconnect sent**, Liftpad sends only centered controls for at least one second and 25 packets. At **Check the light again**, choose **Rapid blinking** to end the session if the light still flashes fast. If a motor starts unexpectedly, press Circle immediately and disconnect power when safe.
+5. If the light is no longer blinking rapidly, **No rapid blinking** returns to the local stick check. You can skip reconnect if there was no rapid blinking. Another takeoff always needs a fresh stick movement, release and deliberate Triangle hold. The original 30 second idle limit still applies. No light pattern establishes motor readiness.
+
+The [e88pilot recovery procedure](https://github.com/Volonid/e88pilot/blob/ef6193643df43f785b6c6f99f30c675c9a03d813/backend/protocols/e88pro_rc_protocol_adapter.py#L77-L94) sends three copies of the startup request on the existing video socket after an emergency. Liftpad uses that burst only on explicit request after a stationary motor check. There is no periodic handshake or automatic launch. The control socket stays open. A successful send does not prove that the aircraft accepted the handshake. This experiment addresses response after an emergency. It leaves normal Cross landing behavior unchanged.
 
 A timed test ends on emergency stop. A detected interruption after takeoff in either mode still triggers the emergency sequence and closes the session. Keeping sockets open cannot guarantee that the drone will accept another command.
 
 ![Simulated manual stop check](docs/stop-check.png)
 ![Simulated light check after emergency stop](docs/link-check.png)
+![Simulated check after reconnect](docs/recheck-link.png)
 
 ![Simulated motor check](docs/motor-check.png)
 ![Simulated standby prompt](docs/between-runs.png)
@@ -94,6 +118,9 @@ The app counts decoded camera frames and successful local sends. It keeps no vid
 | --- | --- |
 | Spins seen by pilot | Attempts marked as having spun and then stopped, divided by takeoff requests. An unconfirmed attempt or a report that the motors stayed off never adds to the numerator. |
 | Stopped after Land, After emergency | Counts the last action before the pilot reported a spin and stop. The app cannot measure which command caused it. |
+| Reconnect requests, Packets sent | Attempts and locally sent handshake copies on port 7070, separate from control totals. |
+| Last stop to reconnect | Elapsed time from the last stop packet to the latest reconnect request. |
+| No rapid blink reported after reconnect | Number of times the pilot selected the no rapid blinking option after a reconnect. |
 | Last lift to Land | Elapsed time between the last nonzero lift packet and the first landing packet, if lift was used. |
 | Since last stop | Time and decoded camera frames from the last emergency packet to the next takeoff request, or to the last control send for a final stop. These counts do not confirm motor control. |
 | Run | One takeoff attempt. Cross or a pilot emergency stop in manual mode. In timed mode, Cross, the 6 s timer or both on the same control tick. The times with a plus sign are relative to that run's first takeoff send. |
@@ -213,7 +240,7 @@ Open this directory in Android Studio with JDK 17, Android SDK Platform 35 and B
 
 On Windows, run `gradlew.bat :app:assembleDebug :app:testDebugUnitTest`. On macOS or Linux, run `./gradlew :app:assembleDebug :app:testDebugUnitTest`. The APK appears in `app/build/outputs/apk/debug/`. Gradle 8.11.1, AGP 8.9.2, Kotlin 2.1.10, minSdk 26, targetSdk 35. Sony lists Android 12 or newer for DualSense support.
 
-`RepeatSessionTest.kt` exercises Cross retries, stale confirmations, interrupted retries, a late Cross press in both modes, a simulated minute before landing, delayed pilot confirmation, two runs on a single loopback connection, new input requirements, missed timed confirmations, loss of video, interruptions, send failures and the emergency path. `TriggerReplayTest.kt` replays synthetic inputs based on previous reports, including explicit cancellations at the earlier stop times. The manual stop tests also replay three consecutive landings, compare a clean exit with a stop between runs, check repeated stops and verify a new deliberate launch on the same loopback sockets. They also model five landing requests followed by emergency stop, a rapid blink report with video still live, a failed start, stale choices and interruption during the light check. These tests cannot simulate the drone’s firmware or the physical motors.
+`RepeatSessionTest.kt` exercises Cross retries, stale confirmations, interrupted retries, a late Cross press in both modes, a simulated minute before landing, delayed pilot confirmation, two runs on a single loopback connection, new input requirements, missed timed confirmations, loss of video, interruptions, send failures and the emergency path. `TriggerReplayTest.kt` replays synthetic inputs based on previous reports, including explicit cancellations at the earlier stop times. The manual stop tests also replay three consecutive landings, compare a clean exit with a stop between runs, check repeated stops and verify a new deliberate launch on the same loopback sockets. They also model five landing requests followed by emergency stop, a rapid blink report with video still live, a failed start, stale choices and interruption during the light check. Reconnect tests check the delay, exact startup bytes and ports, neutral controls, stale replies, a second emergency during the burst, send errors and deliberate restart. `PracticeExtrasTest.kt` checks the offline controls and recording reader. These tests cannot simulate the drone’s firmware or the physical motors.
 
 Tests use loopback UDP for the camera request and response and the motor sequence (127.0.0.1 on ports 7060, 7070 and 7080), simulated Android views for the document picker, and synthetic image fragments. They also cover the packet format, malformed frames, independent controls, dead zones, proportional trigger mixing, bounded output, timeout and release behavior, camera fragment handling and Android UI behavior. The optional capture tests read the original PCAPdroid files from an absolute directory specified by the environment variable `LIFTPAD_CAPTURES`. These tests skip if the variable is unset. The labeled test uses PCAPdroid_22_Dec_20_07_51.pcap. Raw captures stay out of the project. To save Robolectric renders set `LIFTPAD_SCREENSHOTS` to an existing directory before running tests with `--rerun-tasks`.
 
@@ -247,6 +274,8 @@ The private sample and signing key are excluded from this project. The optional 
 All production Kotlin files are under `app/src/main/java/io/baxtor/liftpad/`.
 
 * `TriggerActivity.kt` separates offline practice and the real motor test.
+* `PracticeExtras.kt` handles offline button previews.
+* `ControlRecording.kt` reads local PCAPdroid files and summarizes control fields.
 * `TriggerCycle.kt` implements the input gestures, optional time limits and mutually exclusive command encoding.
 * `StickCheck.kt` recognizes a new right stick movement and release with the other controls centered.
 * `TriggerSession.kt` owns the live session, per-run safety checks, pilot confirmations, manual stop checks and emergency shutdown on faults.

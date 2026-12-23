@@ -13,6 +13,7 @@ class RepeatSessionTest {
         var cancelled = false
         val frames = mutableListOf<Pair<Long,ByteArray>>()
         val states = mutableMapOf<Long,TriggerOutput>()
+        var hello: (ByteArray) -> Unit = { error("Unexpected reconnect") }
         fun times(code:Int) = frames.filter { it.second[10].toInt() == code }.map { it.first }
         fun play(
             pad:(Long)->Pad = ::first,
@@ -31,7 +32,7 @@ class RepeatSessionTest {
                 assertTrue("invalid packet",Wire.valid(it))
                 frames.add(now to it)
                 send(it)
-            })
+            },hello)
         }
         fun first(t:Long):Pad = when(t) {
             in 1280L..1440L -> Pad(rightX=.75f)
@@ -568,6 +569,119 @@ class RepeatSessionTest {
         }
     }
 
+    @Test fun onePilotReconnectUsesVideoSocketAndStillRequiresLightStickAndNewTriangle() {
+        val r = Rig(TriggerSession(Tuning()))
+        val calls = mutableListOf<Long>()
+        var prior: TriggerOutput? = null
+        r.loopback { send ->
+            val video = r.hello
+            r.hello = {
+                calls.add(r.now)
+                assertArrayEquals(Wire.hello(),it)
+                video(it)
+            }
+            r.play(pad={ t -> when (t) {
+                in 5520L..5600L -> Pad(r2=.6f)
+                in 5920L..6120L -> Pad(rightX=.7f)
+                in 6320L..7120L -> Pad(triangleAt=6320L)
+                in 9960L..10200L -> Pad(crossAt=9960L,crossHeld=true)
+                else -> r.twice(t)
+            }}, tick={ out -> when (now) {
+                3560L -> assertTrue(session.requestStop(StopOrigin.CIRCLE))
+                4800L -> {
+                    assertFalse(session.respond(out,PilotChoice.RECONNECT))
+                    assertTrue(session.respond(out))
+                }
+                5120L,6200L -> {
+                    assertTrue(out.reconnectWaitMs > 0)
+                    assertFalse(session.respond(out,PilotChoice.RECONNECT))
+                }
+                6240L -> assertEquals(Phase.CHECK_LINK,out.phase)
+                7160L -> {
+                    prior = out
+                    assertTrue(session.respond(out,PilotChoice.RECONNECT))
+                    assertFalse(session.respond(out,PilotChoice.RECONNECT))
+                }
+                7200L,8120L -> {
+                    assertEquals(Phase.RECONNECTING,out.phase)
+                    assertFalse(session.respond(out,PilotChoice.NO_RAPID_BLINK))
+                    assertFalse(session.respond(out,PilotChoice.RECONNECT))
+                }
+                8600L -> {
+                    assertEquals(Phase.RECHECK_LINK,out.phase)
+                    assertFalse(session.respond(prior!!,PilotChoice.NO_RAPID_BLINK))
+                    assertFalse(session.respond(out,PilotChoice.RECONNECT))
+                    assertTrue(session.respond(out,PilotChoice.NO_RAPID_BLINK))
+                }
+                11600L -> { assertEquals(Phase.STANDBY,out.phase); assertTrue(session.respond(out)) }
+            }},send=send)
+        }
+        assertEquals(List(3){7200L},calls)
+        assertEquals(24,r.times(4).size)
+        assertEquals(25,r.times(1).size)
+        assertTrue(r.frames.filter { it.first > 4520 }.all { it.second.contentEquals(Wire.frame(Channels())) })
+        assertTrue(r.frames.zipWithNext().all { (a,b) -> b.first-a.first == 40L })
+        val report = r.session.log.summary(73)
+        for (v in listOf("Packets sent  3","Mismatches  0","Controls  ${r.frames.size}",
+            "Last stop to reconnect  2.68 s","No rapid blink reported after reconnect  1"))
+            assertTrue(report,v in report)
+    }
+
+    @Test fun reconnectAllowsDeliberateNewRunOrCleanExitWithRapidBlink() {
+        for (rapid in listOf(false,true)) {
+            val r = Rig(TriggerSession(Tuning()))
+            r.session.log.record(0,7070,7080,Wire.hello())
+            val sends = mutableListOf<Long>()
+            r.hello = { sends.add(r.now); r.session.log.record(r.now,7070,7080,it) }
+            r.play(pad={ t -> when(t) {
+                in 8160L..8360L -> Pad(rightX=.7f)
+                in 8480L..9320L -> Pad(triangleAt=8480)
+                in 11000L..11200L -> Pad(crossHeld=true,crossAt=11000)
+                else -> r.first(t)
+            }},tick={out -> when(now) {
+                3560L -> assertTrue(session.requestStop(StopOrigin.BUTTON))
+                4840L -> assertTrue(session.respond(out))
+                6240L -> assertTrue(session.respond(out,PilotChoice.RECONNECT))
+                7800L -> assertTrue(session.respond(out,if(rapid) PilotChoice.RAPID_BLINK else PilotChoice.NO_RAPID_BLINK))
+                12520L,12920L -> assertTrue(session.respond(out))
+            }})
+            assertEquals(List(3){6280L},sends)
+            assertEquals(if(rapid) listOf(2200L) else listOf(2200L,9080L),r.times(1).chunked(25).map{it.first()})
+            assertEquals(if(rapid) 1 else 2,r.session.confirmed)
+            assertEquals(24,r.session.stopSends)
+            assertEquals(0,r.session.terminalStopSends)
+        }
+    }
+
+    @Test fun noReconnectOnHeldControlsStaleChoicesOrLostLinkAndStopWinsMidBurst() {
+        for (fault in 0..7) {
+            val r = Rig(TriggerSession(Tuning()))
+            var calls = 0
+            r.hello = {
+                calls++
+                if (fault == 5) assertTrue(r.session.requestStop(StopOrigin.CIRCLE))
+                if (fault == 6) throw java.io.IOException("No video socket")
+            }
+            fun simulate() = r.play(pad={ t -> if(fault==0 && t==6280L) Pad(l2=.8f) else r.first(t) },
+                video={it>=200L && (fault!=1 || it<6280L)},
+                ui={fault!=2 || it<6280L},route={fault!=3 || it<6280L},tick={out -> when(now) {
+                    3560L -> assertTrue(session.requestStop(StopOrigin.CIRCLE))
+                    4800L -> assertTrue(session.respond(out))
+                    6240L -> {
+                        assertTrue(session.respond(out,PilotChoice.RECONNECT))
+                        if(fault==4) assertTrue(session.requestStop(StopOrigin.BUTTON))
+                        if(fault==7) cancelled=true
+                    }
+                    7600L,8000L -> assertTrue(session.respond(out))
+                }})
+            if(fault==6) assertThrows(java.io.IOException::class.java){simulate()} else simulate()
+            assertEquals(if(fault in 5..6) 1 else 0,calls)
+            assertEquals(25,r.times(1).size)
+            assertEquals(if(fault==0) 24 else 48,r.session.stopSends)
+            assertEquals(if(fault in listOf(1,2,3,6,7)) 24 else 0,r.session.terminalStopSends)
+        }
+    }
+
     private fun Rig.loopback(body: ((ByteArray) -> Unit) -> Unit) {
         val r=this
         val local=InetAddress.getByName("127.0.0.1")
@@ -585,6 +699,7 @@ class RepeatSessionTest {
             DatagramSocket(7070,local).use { camera ->
                 DatagramSocket(7060,local).use { control ->
                     send(camera,Wire.hello())
+                    hello = { send(camera,it) }
                     body { send(control,it) }
                 }
             }

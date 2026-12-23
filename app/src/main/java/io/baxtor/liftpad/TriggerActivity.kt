@@ -11,6 +11,7 @@ import android.hardware.input.InputManager
 import android.os.*
 import android.view.*
 import android.widget.*
+import kotlin.concurrent.thread
 import kotlin.math.roundToInt
 
 /** Practice is always local. A live test is never retained or restarted across recreation. */
@@ -26,6 +27,15 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
     private var cancelSource: String? = null
     private var link: BenchLink? = null
     private lateinit var practice: TriggerCycle
+    private var extras = PracticeExtras()
+    private lateinit var extrasCard: LinearLayout
+    private lateinit var extraMessage: TextView
+    private lateinit var heading: TextView
+    private lateinit var headless: Button
+    private lateinit var flip: Button
+    private lateinit var inspect: Button
+    private lateinit var recording: TextView
+    private var inspecting = false
     private var summary: String? = null
     private var headline = "Test ended"
     private var report = ""
@@ -54,6 +64,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
     private lateinit var stationary: Button
     private lateinit var neverSpun: Button
     private lateinit var rapid: Button
+    private lateinit var reconnect: Button
     private lateinit var resume: Button
     private lateinit var finishLink: Button
     private lateinit var linkStatus: TextView
@@ -141,9 +152,14 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         }
         state.addView(neverSpun,fill(50).apply { topMargin = dp(8) })
         finishLink = button("End session",mint) {
-            if (result.phase in listOf(Phase.STANDBY,Phase.CHECK_LINK) && !cancelling) link?.triggers?.respond(result)
+            if (result.phase.idleExit && !cancelling) link?.triggers?.respond(result)
         }
         state.addView(finishLink,fill(50).apply { topMargin = dp(12) })
+        reconnect = button("Reconnect once",blue) {
+            if (reconnect.isEnabled && sample.raw.centered() && circleDevices.isEmpty() &&
+                !cancelling && hasWindowFocus()) link?.triggers?.respond(result,PilotChoice.RECONNECT)
+        }
+        state.addView(reconnect,fill(50).apply { topMargin = dp(8) })
         rapid = button("Rapid blinking    ·    End session",amber) {
             if (!cancelling) link?.triggers?.respond(result,PilotChoice.RAPID_BLINK)
         }
@@ -194,6 +210,34 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         circle = key("Circle")
         control.addView(keys,fill())
         body.addView(control,fill()); body.gap(12)
+        extrasCard = card()
+        extrasCard.addView(label("EXTRA CONTROLS   ·   OFFLINE ONLY",12,mint,true),fill())
+        extrasCard.gap()
+        val shortcuts = stack(true)
+        fun shortcut(text: String, key: PracticeExtras.Key): Button {
+            val b = button(text,edge) { preview(key) }
+            b.textSize = 13f
+            shortcuts.addView(b,flex(54))
+            return b
+        }
+        shortcut("Square\nCalibrate",PracticeExtras.Key.SQUARE)
+        shortcuts.gap(8)
+        headless = shortcut("L1\nHeadless",PracticeExtras.Key.L1)
+        shortcuts.gap(8)
+        flip = shortcut("R3\nFlip",PracticeExtras.Key.R3)
+        extrasCard.addView(shortcuts,fill())
+        extrasCard.gap()
+        extraMessage = label("",14)
+        extrasCard.addView(extraMessage,fill())
+        heading = label("",15,blue,true).apply { gravity = Gravity.CENTER }
+        extrasCard.addView(heading,fill().apply { topMargin=dp(8) })
+        extrasCard.gap()
+        inspect = button("Inspect RCFPVPro recording…",edge) { pickRecording() }
+        extrasCard.addView(inspect,fill(48))
+        extrasCard.gap(8)
+        recording = label("Check a local PCAPdroid .pcap file. Nothing is sent or replayed.",13,muted)
+        extrasCard.addView(recording,fill())
+        body.addView(extrasCard,fill().apply { bottomMargin=dp(12) })
         instructions = card()
         instructions.addView(label("PRACTICE GUIDE",12,muted,true))
         instructions.gap(12)
@@ -247,8 +291,51 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         !it.isVirtual && it.supportsSource(InputDevice.SOURCE_JOYSTICK)
     }
 
-    private fun canStart() = link == null && summary == null && visible && !pending && physical() != null &&
+    private fun canStart() = link == null && summary == null && visible && !pending && !inspecting && physical() != null &&
         sawCenter && sample.raw.centered() && practice.phase == Phase.READY
+
+    private fun preview(key: PracticeExtras.Key) {
+        if (link != null || summary != null || !visible || pending || !hasWindowFocus()) return
+        extras.press(key,sample.raw)
+        render()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun pickRecording() {
+        if (link != null || summary != null || pending || inspecting || !hasWindowFocus()) return
+        val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_LOCAL_ONLY,true)
+        }
+        try { startActivityForResult(pick,31) }
+        catch (_: android.content.ActivityNotFoundException) { recording.text = "No Android file picker available." }
+    }
+
+    @Deprecated("Uses the platform document picker without AndroidX dependencies")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode,resultCode,data)
+        if (requestCode != 31 || resultCode != RESULT_OK || link != null || pending || inspecting) return
+        val uri = data?.data?.takeIf { it.scheme == "content" } ?: return
+        inspecting = true
+        recording.text = "Reading control packets…"
+        render()
+        val resolver = applicationContext.contentResolver
+        thread(name="Read local PCAP",isDaemon=true) {
+            val text = try {
+                checkNotNull(resolver.openInputStream(uri)).use(ControlRecording::inspect)
+            } catch (_: Exception) {
+                "Couldn’t read this file. Select a classic raw IP PCAPdroid .pcap up to 16 MiB."
+            }
+            handler.post {
+                if (!isDestroyed && !isFinishing) {
+                    inspecting = false
+                    recording.text = text
+                    render()
+                }
+            }
+        }
+    }
 
     private fun confirmTest() {
         if (!canStart() || !hasWindowFocus()) return
@@ -291,6 +378,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
     }
 
     private fun begin(mode: CycleMode) {
+        extras = PracticeExtras()
         summary = null
         report = ""
         cancelling = false
@@ -363,6 +451,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
 
     private fun reset() {
         abort()
+        extras = PracticeExtras()
         id = -1
         sample = Sample()
         sawCenter = false
@@ -382,7 +471,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
                 }
                 val next = current.triggers!!.latest
                 if (result.phase != next.phase && next.phase in listOf(
-                    Phase.CHECK_STICK, Phase.START, Phase.ACTIVE, Phase.LAND, Phase.VERIFY, Phase.STANDBY, Phase.STOPPING, Phase.CHECK_STOP, Phase.CHECK_LINK, Phase.STOP
+                    Phase.CHECK_STICK, Phase.START, Phase.ACTIVE, Phase.LAND, Phase.VERIFY, Phase.STANDBY, Phase.STOPPING, Phase.CHECK_STOP, Phase.CHECK_LINK, Phase.RECONNECTING, Phase.RECHECK_LINK, Phase.STOP
                 )) scroll.scrollTo(0,0)
                 result = next
             } else if (hasWindowFocus() && !pending && summary == null) {
@@ -422,7 +511,9 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
             Phase.RECENTER -> "Release the right stick" to "This checks your controller only. If the light blinks rapidly or you’re unsure, cancel with Circle."
             Phase.WAITING -> if (live) "Connecting" to "Leave both triggers released. Waiting for a fresh camera image."
                 else "Connect your controller" to "Move a DualSense stick and let it return to center."
-            Phase.CENTER -> "Release the controls" to "Center both sticks and release the triggers and buttons."
+            Phase.CENTER -> if (!live && extras.showHeading)
+                "Headless example" to "Compare the arrows below. Return both sticks to center before practicing takeoff."
+                else "Release the controls" to "Center both sticks and release the triggers and buttons."
             Phase.READY -> "Ready for Triangle" to if (live)
                 "If blinking rapidly or unsure, cancel with Circle. Hold Triangle for 0.6 s to request takeoff. Cross requests landing."
                 else "Keep the controls centered. Hold Triangle for 0.6 s to practice takeoff."
@@ -456,7 +547,11 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
                 else -> "Confirm only if all four motors have stopped. If any still turn, press Circle again and disconnect power when safe."
             }
             Phase.CHECK_LINK -> "Motor control unverified" to
-                "Check the drone lights. Live video cannot confirm control. If blinking rapidly or unsure, end the session. Stick and trigger inputs are locked."
+                "If the light blinks rapidly and all motors are still, you can try one reconnect. Leave the controls released. End the session if unsure."
+            Phase.RECONNECTING -> "Reconnect sent" to
+                "Movement stays locked. Watch the light and keep clear of the motors. Circle still requests a stop."
+            Phase.RECHECK_LINK -> "Check the light again" to
+                "Video cannot confirm motor control. End the session if the light still blinks rapidly or you’re unsure. If a motor turns, press Circle now."
             Phase.STOP, Phase.DONE -> if (live) (if (session?.triggers?.stopAttempted == true || cancelling && session?.triggers?.requested == true) "Emergency stop" else "Ending test") to "Keep clear. Check the motors and disconnect power."
                 else "Practice complete" to "Release the controls to practice again."
         }
@@ -464,7 +559,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         hint.text = if (end) summary else pair.second
         title.setTextColor(when {
             end -> light
-            live && phase == Phase.CHECK_LINK -> amber
+            live && (phase.linkChoice || phase == Phase.RECONNECTING) -> amber
             live && phase in listOf(Phase.STOP,Phase.STOPPING,Phase.CHECK_STOP) -> red
             phase == Phase.START -> blue
             phase == Phase.ACTIVE || phase == Phase.STANDBY -> mint
@@ -501,7 +596,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         }
         val checking = phase == Phase.VERIFY || phase == Phase.CHECK_STOP
         val observeRun = live && checking && result.round > run!!.confirmed
-        val linkCheck = live && phase == Phase.CHECK_LINK
+        val linkCheck = live && phase.linkChoice
         val released = fresh && sample.raw.centered() && circleDevices.isEmpty()
         stationary.text = if (observeRun) "Motors spun, now all four stopped" else "All four motors stopped"
         stationary.visibility = if (live && checking) View.VISIBLE else View.GONE
@@ -509,13 +604,23 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         neverSpun.visibility = if (observeRun) View.VISIBLE else View.GONE
         neverSpun.isEnabled = observeRun && released
         neverSpun.alpha = if (neverSpun.isEnabled) 1f else .44f
-        rapid.visibility = if (linkCheck) View.VISIBLE else View.GONE
+        val offer = live && !timed && phase == Phase.CHECK_LINK
+        reconnect.visibility = if (offer) View.VISIBLE else View.GONE
+        reconnect.isEnabled = offer && released && result.reconnectWaitMs == 0L && result.remainingMs > TriggerSession.CENTER_MS
+        reconnect.alpha = if (reconnect.isEnabled) 1f else .44f
+        reconnect.text = when {
+            !offer -> "Reconnect once"
+            result.remainingMs <= TriggerSession.CENTER_MS -> "Session ending"
+            result.reconnectWaitMs > 0 -> "Reconnect available in ${(result.reconnectWaitMs + 999) / 1000} s"
+            else -> "Reconnect once"
+        }
+        rapid.visibility = if (live && phase == Phase.RECHECK_LINK) View.VISIBLE else View.GONE
         resume.visibility = if (linkCheck) View.VISIBLE else View.GONE
         resume.isEnabled = linkCheck && released
         resume.alpha = if (resume.isEnabled) 1f else .44f
         wifiSettings.visibility = if (end && wifiIssue != null) View.VISIBLE else View.GONE
         stationary.alpha = if (stationary.isEnabled) 1f else .44f
-        finishLink.visibility = if (linkCheck || live && phase == Phase.STANDBY) View.VISIBLE else View.GONE
+        finishLink.visibility = if (live && phase.idleExit) View.VISIBLE else View.GONE
         val delta = (if (tuning.swapVertical) result.channels.c else result.channels.b) - 128
         val vertical = when {
             delta > 0 -> "Up   $delta / 12"
@@ -529,6 +634,8 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
             live && phase == Phase.STOPPING -> "Movement locked   ·   Keep clear"
             live && phase == Phase.CHECK_STOP -> "${result.stopOrigin?.label}   ·   Movement locked"
             live && phase == Phase.CHECK_LINK -> "Neutral only   ·   Session ends in $count s"
+            live && (phase == Phase.RECONNECTING || phase == Phase.RECHECK_LINK) ->
+                "3 reconnect packets sent   ·   Locked   ·   $count s left"
             live && phase == Phase.STANDBY -> "Run ${result.round} checked by you   ·   Idle limit $count s"
             phase == Phase.LAND || phase == Phase.VERIFY -> {
                 val source = if (live) "Run ${result.round}" else "Offline"
@@ -561,6 +668,17 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         progress.visibility = if (!end && phase in listOf(Phase.CAMERA,Phase.NEUTRAL,Phase.HOLD_TRIANGLE,Phase.START,Phase.LAND,Phase.STOPPING)) View.VISIBLE else View.GONE
         progress.progress = (result.progress*1000).toInt()
         instructions.visibility = if (live || end) View.GONE else View.VISIBLE
+        extrasCard.visibility = instructions.visibility
+        if (!live && !end) {
+            headless.text = if (extras.headless) "L1\nHeadless on" else "L1\nHeadless"
+            headless.setTextColor(if (extras.headless) mint else light)
+            flip.text = if (extras.choosingFlip) "R3\nCancel" else "R3\nFlip"
+            flip.setTextColor(if (extras.choosingFlip) blue else light)
+            if (extraMessage.text != extras.message) extraMessage.text = extras.message
+            heading.visibility = if (extras.showHeading) View.VISIBLE else View.GONE
+            if (extras.showHeading) heading.text = extras.heading(sample.raw)
+            inspect.isEnabled = !inspecting
+        }
         val img = pic?.takeIf { fresh }
         monitor.visibility = if (img == null) View.GONE else View.VISIBLE
         monitor.setImageBitmap(img?.bitmap)
@@ -593,6 +711,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
             crossAt=previous.crossAt,crossHeld=previous.crossHeld)
         if (pad.centered()) sawCenter = true
         sample = Sample(pad,event.eventTime)
+        if (link == null && summary == null) extras.move(pad)
         link?.sample?.set(sample)
         return true
     }
@@ -607,6 +726,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
                     if (event.action == KeyEvent.ACTION_UP) circleDevices.remove(event.deviceId)
                 } else if (down && hasWindowFocus() && summary == null && event.repeatCount == 0) {
                     pending = false
+                    extras = PracticeExtras()
                     circleUntil = SystemClock.uptimeMillis() + 450L
                     practice = TriggerCycle(tuning,CycleMode.PRACTICE)
                     result = TriggerOutput(Phase.WAITING)
@@ -620,6 +740,16 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
             if (down && (event.repeatCount != 0 || event.isCanceled ||
                     SystemClock.uptimeMillis()-event.eventTime !in 0L..140L)) return true
             val pad = sample.raw
+            val extra = when (event.keyCode) {
+                KeyEvent.KEYCODE_BUTTON_X -> PracticeExtras.Key.SQUARE
+                KeyEvent.KEYCODE_BUTTON_L1 -> PracticeExtras.Key.L1
+                KeyEvent.KEYCODE_BUTTON_THUMBR -> PracticeExtras.Key.R3
+                else -> null
+            }
+            if (extra != null) {
+                if (down && link == null) preview(extra)
+                return true
+            }
             val next = when (event.keyCode) {
                 KeyEvent.KEYCODE_BUTTON_Y -> when {
                     !down -> pad.copy(triangleAt=-1L)
@@ -674,7 +804,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
     @Deprecated("Cancel motor test before exiting")
     override fun onBackPressed() {
         if (link == null) finish()
-        else if (result.phase in listOf(Phase.STANDBY,Phase.CHECK_LINK) && !cancelling) link?.triggers?.respond(result)
+        else if (result.phase.idleExit && !cancelling) link?.triggers?.respond(result)
         else abort()
     }
 }

@@ -36,6 +36,10 @@ internal class MotorLog {
     private var pilotStops = 0
     private var betweenStops = 0
     private var checkedStops = 0
+    private var reconnects = 0
+    private var reconnectPackets = 0
+    private var lastReconnectDelay = ""
+    private var lightChecks = 0
     private var lastStopOrigin: StopOrigin? = null
     var stickCenteredAt = -1L
     var landCause: LandCause? = null
@@ -62,6 +66,12 @@ internal class MotorLog {
             hello = at
             videoPort = source
             destination = dest
+            return
+        }
+        if (source == 7070) {
+            if (dest == 7080 && data.contentEquals(bytes("cc5a01820236b7")) &&
+                reconnectPackets < reconnects * TriggerSession.RECONNECT_COPIES) reconnectPackets++
+            else different++
             return
         }
         if (first < 0) { first = at; controlPort = source }
@@ -133,6 +143,13 @@ internal class MotorLog {
         if (observed >= 0) betweenStops++
         lastStopOrigin = source
     }
+
+    fun noteReconnect(at: Long) {
+        reconnects++
+        lastReconnectDelay = delay(lastStop,at)
+    }
+
+    fun noteLightCheck() { lightChecks++ }
 
     // Timestamps describe local operations. This is a pilot report, never telemetry.
     private fun delay(a: Long, b: Long) = String.format(Locale.US,"%.2f s",(b-a)/1000.0)
@@ -220,6 +237,11 @@ internal class MotorLog {
                 if (pilotStops > 0) {
                     append("Pilot stops  $pilotStops    ·    Between runs  $betweenStops\n")
                     append("Stop checks  $checkedStops    ·    Last via ${lastStopOrigin?.label}\n")
+                    if (reconnects > 0) {
+                        append("Reconnect requests  $reconnects    ·    Packets sent  $reconnectPackets\n")
+                        append("Last stop to reconnect  $lastReconnectDelay\n")
+                        append("No rapid blink reported after reconnect  $lightChecks\n")
+                    }
                 }
                 for (entry in history) append("\n$entry\n")
                 if (observed >= 0 && stopTime >= 0) append("Emergency stop after confirmation\n")

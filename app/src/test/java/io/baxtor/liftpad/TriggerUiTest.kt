@@ -58,8 +58,9 @@ class TriggerUiTest {
         fun waitMs(ms:Long) = loop.idleFor(ms,TimeUnit.MILLISECONDS)
         fun view(s:String)=nodes(root).filterIsInstance<TextView>().firstOrNull { it.text.toString()==s }
         fun present(s:String)=assertTrue("Missing $s. " + nodes(root).filterIsInstance<TextView>().map{it.text},view(s)?.isShown==true)
-        fun controls(r:Float=0f,l:Float=0f) {
+        fun controls(r:Float=0f,l:Float=0f,forward:Float=0f) {
             val axes=MotionEvent.PointerCoords().apply {
+                setAxisValue(MotionEvent.AXIS_Y,-forward)
                 setAxisValue(MotionEvent.AXIS_LTRIGGER,l)
                 setAxisValue(MotionEvent.AXIS_RTRIGGER,r)
             }
@@ -88,6 +89,36 @@ class TriggerUiTest {
         controls()
         present("Ready for Triangle")
         shot(root,name)
+        val l1=KeyEvent.KEYCODE_BUTTON_L1
+        key(l1,device=36)
+        key(l1,repeat=1)
+        key(l1,age=500)
+        waitMs(100)
+        present("L1\nHeadless")
+        key(l1)
+        key(l1,false)
+        waitMs(100)
+        present("L1\nHeadless on")
+        controls(forward=1f)
+        present("Headless example")
+        present("Nose →      Stick ↑      Travel ↑")
+        if (name=="triggers") shot(root,"headless")
+        controls()
+        key(KeyEvent.KEYCODE_BUTTON_X)
+        assertTrue(nodes(root).filterIsInstance<TextView>().any { it.text.startsWith("Gyro calibration preview") })
+        key(KeyEvent.KEYCODE_BUTTON_THUMBR)
+        present("R3\nCancel")
+        controls(forward=.7f)
+        assertTrue(nodes(root).filterIsInstance<TextView>().any { "360° forward" in it.text.toString() })
+        controls()
+        key(KeyEvent.KEYCODE_BUTTON_B)
+        waitMs(500)
+        present("L1\nHeadless")
+        present("R3\nFlip")
+        view("Inspect RCFPVPro recording…")!!.performClick()
+        val intent=shadowOf(a).nextStartedActivity
+        assertEquals(android.content.Intent.ACTION_OPEN_DOCUMENT,intent.action)
+        assertTrue(intent.getBooleanExtra(android.content.Intent.EXTRA_LOCAL_ONLY,false))
         assertTrue(view("Motor test…")!!.isEnabled)
         controls(1f)
         waitMs(750)
@@ -185,6 +216,35 @@ class TriggerUiTest {
     }
     @Test @Config(qualifiers="w412dp-h892dp-port-mdpi") fun portrait()=verify("triggers")
     @Test @Config(qualifiers="w892dp-h412dp-land-mdpi") fun landscape()=verify("triggers-land")
+
+    @Test @Config(qualifiers="w412dp-h892dp-port-mdpi")
+    fun offlineInspectorCanOpenAnExistingRecordingWithoutAController() {
+        val dir=System.getenv("LIFTPAD_CAPTURES")
+        org.junit.Assume.assumeTrue(dir!=null)
+        val source=File(dir,"PCAPdroid_22_Dec_20_07_51.pcap")
+        org.junit.Assume.assumeTrue(source.isFile)
+        val life=Robolectric.buildActivity(TriggerActivity::class.java).setup()
+        life.windowFocusChanged(true)
+        val a=life.get()
+        val root=a.window.decorView
+        val loop=shadowOf(Looper.getMainLooper())
+        val button=nodes(root).filterIsInstance<Button>().single { it.text=="Inspect RCFPVPro recording…" }
+        val target=android.net.Uri.parse("content://local.test/actions.pcap")
+        shadowOf(a.contentResolver).registerInputStreamSupplier(target) { source.inputStream() }
+        button.performClick()
+        val pick=shadowOf(a).nextStartedActivityForResult
+        shadowOf(a).callOnActivityResult(pick.requestCode,android.app.Activity.RESULT_OK,android.content.Intent().setData(target))
+        val deadline=System.nanoTime()+4_000_000_000L
+        while (!button.isEnabled && System.nanoTime()<deadline) {
+            loop.idle()
+            Thread.sleep(10)
+        }
+        assertTrue(button.isEnabled)
+        val report=nodes(root).filterIsInstance<TextView>().single { it.text.startsWith("1370 valid controls") }
+        assertTrue(report.isShown && "02   Land   ×241" in report.text.toString())
+        assertFalse(nodes(root).filterIsInstance<Button>().single { it.text=="Motor test…" }.isEnabled)
+        life.pause().stop().destroy()
+    }
 
     @Test @Config(qualifiers="w412dp-h892dp-port-mdpi")
     fun localSummaryIsReadableAndDoesNotOfferRestart() {
@@ -444,6 +504,13 @@ class TriggerUiTest {
         assertTrue(active.contains("R2 up  ·  L2 down"))
         checkClock(active,"Landing timer   4.8 s","Since takeoff   12.8 s")
         assertTrue(active.any { it.contains("Emergency stop") })
+        assertFalse(active.any { "OFFLINE ONLY" in it || "Inspect RCFPVPro" in it })
+        val lastSample=inert.sample.get()
+        for (code in listOf(KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_BUTTON_THUMBR)) {
+            val now=SystemClock.uptimeMillis()
+            a.dispatchKeyEvent(KeyEvent(now,now,KeyEvent.ACTION_DOWN,code,0,0,35,0,0,InputDevice.SOURCE_GAMEPAD))
+            assertSame(lastSample,inert.sample.get())
+        }
         if (!timed) shot(root,"landing-prompt")
         val land=show(TriggerOutput(Phase.LAND,landCause=LandCause.CROSS))
         assertFalse(land.any { it.contains("Landing timer") })
@@ -530,8 +597,19 @@ class TriggerUiTest {
             assertFalse(stationary.isShown || noStart.isShown)
             val rapid=button("Rapid blinking    ·    End session")
             val resume=button("No rapid blinking    ·    Recheck stick")
-            assertTrue(stop.isShown && finish.isShown && rapid.isShown && resume.isShown)
+            val reconnect=button("Reconnect once")
+            assertTrue(stop.isShown && finish.isShown && !rapid.isShown && resume.isShown)
+            assertTrue(reconnect.isShown && reconnect.isEnabled)
             shot(root,"link-check")
+            show(TriggerOutput(Phase.CHECK_LINK,round=2,stopId=1,remainingMs=28900,reconnectWaitMs=750))
+            assertFalse(reconnect.isEnabled)
+            show(TriggerOutput(Phase.RECONNECTING,round=2,stopId=1,remainingMs=27000))
+            assertTrue(stop.isShown && finish.isShown)
+            assertFalse(reconnect.isShown || rapid.isShown || resume.isShown)
+            val recheck=show(TriggerOutput(Phase.RECHECK_LINK,round=2,stopId=1,remainingMs=26000))
+            assertTrue("Check the light again" in recheck)
+            assertTrue(rapid.isShown && resume.isShown && stop.isShown && !reconnect.isShown)
+            shot(root,"recheck-link")
             set(a,"sample",Sample(Pad(r2=1f),SystemClock.uptimeMillis()))
             loop.idleFor(100,TimeUnit.MILLISECONDS)
             assertFalse(resume.isEnabled)

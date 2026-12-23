@@ -95,7 +95,8 @@ internal class BenchLink(
                     // independent of any response from the motor controller.
                     triggers.log.decodedFrames = decoded
                     sender.send(control, it)
-                }
+                },
+                writeHello = { sender.send(video,it) }
             )
             return
         }
