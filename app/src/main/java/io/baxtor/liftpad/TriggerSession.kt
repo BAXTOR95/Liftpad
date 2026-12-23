@@ -192,7 +192,7 @@ internal class TriggerSession(private val tuning: Tuning) {
             // Any cancellation, failure or unconfirmed landing ends the whole connection.
             if (requested && (!cleanExit || active || closed())) {
                 stopAttempted = true
-                val cut = TriggerOutput(Phase.STOP,MotorCommand.STOP)
+                val cut = TriggerOutput(Phase.STOP,MotorCommand.STOP,round=if (active) confirmed+1 else confirmed)
                 latest = cut
                 val bytes = cut.packet()
                 repeat(24) { i ->

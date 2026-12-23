@@ -92,6 +92,35 @@ class MotorLogTest {
             assertTrue(report, report.contains(s))
     }
 
+    @Test fun partialBurstAndLiftCountsBelongOnlyToTheirRun() {
+        val log=MotorLog()
+        log.record(0,7070,7080,Wire.hello())
+        var now=40L
+        fun send(cmd:MotorCommand,count:Int,channels:Channels=Channels()) {
+            val frame=TriggerOutput(Phase.READY,cmd,channels).packet()
+            repeat(count) {
+                log.record(now,7060,7080,frame)
+                now+=40
+            }
+        }
+        send(MotorCommand.TAKEOFF,25)
+        send(MotorCommand.NONE,2,Channels(b=126))
+        send(MotorCommand.LAND,25)
+        send(MotorCommand.NONE,5)
+        log.confirmStationary(now)
+        send(MotorCommand.NONE,10)
+        send(MotorCommand.TAKEOFF,24)
+        send(MotorCommand.NONE,1,Channels(c=131))
+        send(MotorCommand.LAND,25)
+        send(MotorCommand.NONE,1)
+        send(MotorCommand.LAND,3)
+        send(MotorCommand.STOP,24)
+        val report=log.summary(120)
+        assertTrue(report,"Takeoff 25    ·    Land 25    ·    Lift 2" in report.substringBefore("Run 2"))
+        assertTrue(report,"Takeoff 24    ·    Land 25 + 3    ·    Lift 1" in report.substringAfter("Run 2"))
+        assertTrue(report,"Takeoff  49    ·    Land  53    ·    Stop  24" in report)
+    }
+
     @Test fun summaryDistinguishesNoSendPortAndContentErrors() {
         val log = MotorLog()
         assertTrue(log.summary(0).contains("No startup"))

@@ -44,7 +44,7 @@ internal class TriggerCycle(private val tuning: Tuning, private val practiceOnly
         const val ACTIVE_LIMIT = 6000L
         const val SETTLE = 800L // Offline animation only
         const val BACKUP_MS = 5000L // From the first landing request, including both bursts.
-        private const val LAND_PACKETS = 25
+        private const val BURST_PACKETS = 25
         private const val FULL = .85f
         private const val RELEASED = .05f
     }
@@ -60,6 +60,7 @@ internal class TriggerCycle(private val tuning: Tuning, private val practiceOnly
     private var landCause: LandCause? = null
     private var firstLand = -1L
     private var step = LandStep.SINGLE
+    private var takeoffCount = 0
     private var burstCount = 0
     private var separated = false
 
@@ -91,9 +92,9 @@ internal class TriggerCycle(private val tuning: Tuning, private val practiceOnly
                 since = now
                 burstCount = 0
             }
-            if (burstCount < LAND_PACKETS && now - since < ACTION) {
+            if (burstCount < BURST_PACKETS && now - since < ACTION) {
                 burstCount++
-                return TriggerOutput(phase,MotorCommand.LAND,progress=burstCount/LAND_PACKETS.toFloat(),
+                return TriggerOutput(phase,MotorCommand.LAND,progress=burstCount/BURST_PACKETS.toFloat(),
                     remainingMs=remaining,landCause=landCause,landStep=step)
             }
             if (step == LandStep.HOLD_FOR_SECOND) {
@@ -186,7 +187,15 @@ internal class TriggerCycle(private val tuning: Tuning, private val practiceOnly
             return landing(now,s)
         }
         if (pad.r2 <= RELEASED && s.lastEvent > started) released = true
-        if (phase == Phase.START && now - started < ACTION && !left) return command(now,MotorCommand.TAKEOFF)
+        if (phase == Phase.START && now - started < ACTION && !left) {
+            // A late first tick can put a 26th send just inside one second. Keep
+            // any spare ticks centered without opening the analog input gate early.
+            if (takeoffCount < BURST_PACKETS) {
+                takeoffCount++
+                return command(now,MotorCommand.TAKEOFF)
+            }
+            return TriggerOutput(phase,progress=1f,remainingMs=timeLeft(now))
+        }
         enter(if (left) Phase.HOLD_L2 else Phase.ACTIVE, now)
         // The launch squeeze cannot also give a climb command. No lateral or yaw output.
         val lift = if (released && age in 0L..399L && !left && !(pad.l2 > RELEASED && pad.r2 > RELEASED))

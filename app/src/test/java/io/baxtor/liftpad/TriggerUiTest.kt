@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.os.Looper
 import android.os.SystemClock
 import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -186,6 +187,44 @@ class TriggerUiTest {
         assertTrue(nodes(root).filterIsInstance<TextView>().any { it.isShown && it.text=="PRACTICE" })
         assertFalse(nodes(root).filterIsInstance<Button>().single { it.text=="Motor test…" }.isEnabled)
         life.pause().stop().destroy()
+    }
+
+    @Test @Config(qualifiers="w412dp-h892dp-port-mdpi")
+    fun cancellationRecordsOnlyTheFirstSourceAndPreservesTheRunNumber() {
+        for (first in listOf("Circle pressed","Stop button pressed",null)) {
+            val life=Robolectric.buildActivity(TriggerActivity::class.java).setup()
+            life.windowFocusChanged(true)
+            val a=life.get()
+            val root=a.window.decorView
+            val run=TriggerSession(Tuning())
+            val inert=BenchLink(a,Tuning(),false,run) {_,_-> fail("Unexpected network session") }
+            fun set(target:Any,k:String,v:Any) {
+                target.javaClass.getDeclaredField(k).apply { isAccessible=true; set(target,v) }
+            }
+            set(a,"id",35)
+            set(a,"link",inert)
+            set(run,"requested",true)
+            set(run,"confirmed",1)
+            set(run,"latest",TriggerOutput(Phase.VERIFY,remainingMs=1400L,round=2))
+            shadowOf(Looper.getMainLooper()).idleFor(100,TimeUnit.MILLISECONDS)
+            val button=nodes(root).filterIsInstance<Button>().single { it.text.startsWith("Stop motors") }
+            fun circle() {
+                val now=SystemClock.uptimeMillis()
+                val key=KeyEvent(now,now,KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_BUTTON_B,
+                    0,0,35,0,0,InputDevice.SOURCE_GAMEPAD)
+                assertTrue(a.dispatchKeyEvent(key))
+            }
+            if (first == null) set(run,"stopAttempted",true)
+            if (first=="Stop button pressed") button.performClick() else circle()
+            circle()
+            button.performClick()
+            assertEquals(first,a.javaClass.getDeclaredField("cancelSource").apply { isAccessible=true }.get(a))
+            val shown=nodes(root).filterIsInstance<TextView>().filter { it.isShown }.map {it.text.toString()}
+            assertTrue(shown.toString(),"Emergency stop" in shown)
+            assertTrue(shown.any { it.startsWith("Run 2") })
+            assertFalse("All four motors stopped" in shown)
+            life.pause().stop().destroy()
+        }
     }
 
     @Test @Config(qualifiers="w412dp-h892dp-port-mdpi")

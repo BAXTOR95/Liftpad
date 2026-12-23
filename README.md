@@ -1,8 +1,16 @@
-# Liftpad Lab 0.5.1
+# Liftpad Lab 0.5.2
 
 Liftpad Lab is a native Android app for a DualSense controller and the WiFiUFO camera drone. Use it for offline practice and motor testing with **all four propellers removed**. Never fly with this build. No reliable motor, altitude or touchdown feedback is available.
 
-The supplied APK updates the existing Lab app, including 0.5.0, using the same application ID (`io.baxtor.liftpad.lab`) and signing certificate. A local Android Studio build will generally use a different key. The original Liftpad 0.1.0 is a separate app.
+The supplied APK updates the existing Lab app, including 0.5.1, using the same application ID (`io.baxtor.liftpad.lab`) and signing certificate. A local Android Studio build will generally use a different key. The original Liftpad 0.1.0 is a separate app.
+
+## What changed in 0.5.2
+
+The pilot completed two runs on one connection in 0.5.1. Both L2 holds sent two full groups of 25 landing packets. In the first run the pilot confirmed all four motors had stopped. In the second run they kept turning and the pilot pressed Circle. Liftpad cannot verify delivery or explain why the two responses differed.
+
+The session also logged 51 takeoff packets. An offline replay reproduced that total when either launch started two milliseconds late and the sender returned to its original schedule. **Takeoff now sends at most 25 packets within one second.** Spare ticks stay centered. Early L2 and emergency stops still take priority. This removes a source of variation. It does not establish a fix for intermittent landing.
+
+The report separates each run's packet counts, the pilot's check time and the time of the first emergency send. A manual interruption now identifies Circle or the on-screen stop button. Landing commands, the backup deadline and the requirement to check all four motors are unchanged.
 
 ## What changed in 0.5.1
 
@@ -41,7 +49,9 @@ The app counts decoded camera frames and successful local sends. It keeps no vid
 | Reading | Interpretation |
 | --- | --- |
 | Motor checks by pilot | Number of confirmations and runs. The last three checks show the cause of landing and times from the corresponding takeoff request. |
-| Landing request | L2 hold, 6 s timer or both on the same control tick. An unconfirmed run also lists the timing of the first land and stop sends if available. |
+| Run | L2 hold, 6 s timer or both on the same control tick. The times with a plus sign are relative to that run's first takeoff send. |
+| Land to check | Time from the first land send to the pilot's confirmation. This includes reaction time. |
+| Takeoff, Land, Lift within a run | Local packet counts. Land 25 + 25 means two groups with 25 sends each. Lift counts ordinary packets with a nonzero vertical input, including partial trigger movements. |
 | Land bursts, Land to stop | Number of separate landing requests in the unconfirmed run and time between the first landing and first emergency stop sends. |
 | Startup to stick | Time from the camera request until the first stick check finishes. This includes the pilot's reaction time. |
 | Stick centered | Time from the first centered control until the first local right stick check finished. The app cannot see the LED. |
@@ -89,7 +99,7 @@ An interruption after takeoff ends the session. The sender attempts an emergency
 
 The original app’s three recorded delays from camera startup to first control were about 3.71, 2.45 and 7.06 seconds. Version 0.4.3 used a fixed 7.06 seconds plus at least five seconds of neutral traffic. The new setup uses actual frame availability. How soon the light turns solid still depends on the drone.
 
-One RCFPVPro capture shows an uninterrupted stream after an emergency command and a new takeoff request about 3.48 seconds after the last stop packet. In another recording, ordinary landing and takeoff bursts were separated by neutral controls. Neither recording establishes that a particular command was accepted. Earlier Liftpad sessions could fail on a second attempt. The cause of rapid blinking remains unknown. The continuous connection needs verification on hardware.
+One RCFPVPro capture shows an uninterrupted stream after an emergency command and a new takeoff request about 3.48 seconds after the last stop packet. In another recording, ordinary landing and takeoff bursts were separated by neutral controls. Neither recording establishes that a particular command was accepted. Earlier Liftpad sessions could fail on a second attempt. The cause of rapid blinking remains unknown. A second launch on the same connection has worked after a pilot-confirmed stop. Circle always ends the session.
 
 ### Evidence for the command mapping
 

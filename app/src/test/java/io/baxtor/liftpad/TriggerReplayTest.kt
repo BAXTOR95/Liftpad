@@ -16,7 +16,7 @@ class TriggerReplayTest {
             now += it
             if (first==9030L && now==9020L) now+=10
             if (manual) {
-                // Small scheduling slips at stage boundaries add a frame to each burst.
+                // Small scheduling slips leave room for an extra tick in a one-second window.
                 if (now == start) now+=2
                 if (now == down) now+=2
                 if (now == down!!+600) now+=3
@@ -64,9 +64,9 @@ class TriggerReplayTest {
         val session = rehearse(7060,15840,18040,true)
         val report = session.log.summary(254)
         assertEquals("L2 requested landing",session.log.headline())
-        // Land now caps each burst at 25 even when the next tick comes slightly early.
+        // Both actions now cap each burst at 25 even when the next tick comes slightly early.
         for (s in listOf("Land +3.96 s","Stop +5.84 s","Controls  621","Neutral before launch  451",
-            "Takeoff  26","Land  25","Stop  24","Mismatches  0")) assertTrue(report, s in report)
+            "Takeoff  25","Land  25","Stop  24","Mismatches  0")) assertTrue(report, s in report)
     }
 
     @Test fun l2ReleaseInFirstBurstReproducesTheUnconfirmed050Report() {
@@ -98,12 +98,65 @@ class TriggerReplayTest {
         val report = run.log.summary(211)
         for (s in listOf("Camera only  0.52 s","Startup to stick  14.72 s","Stick centered  14.20 s",
             "Centered  16.00 s","Neutral before launch  400","Land +3.04 s","Stop +8.08 s",
-            "Land bursts  1","Land to stop  5.04 s","Takeoff  26","Land  25","Stop  24",
+            "Land bursts  1","Land to stop  5.04 s","Takeoff  25","Land  25","Stop  24",
             "Longest gap  45 ms","Controls  626","Mismatches  0")) assertTrue(report,s in report)
         val land = frames.indexOfFirst { it[10].toInt()==2 }
         assertEquals(476,land)
         assertTrue(frames.subList(land+25,602).all { it.contentEquals(Wire.frame(Channels())) })
         assertTrue(frames.takeLast(24).all { it[10].toInt()==4 })
+    }
+
+    @Test fun sameLandingSequenceOnBothRunsWithEitherLaunchTickLate() {
+        // One possible schedule for the 0.5.1 two-run report. The pilot confirmed
+        // the first run and cancelled the second. No assumption about motor state.
+        val first = 16600L
+        val second = 34840L
+        for (late in listOf(first,second)) {
+            val run = TriggerSession(Tuning())
+            run.log.record(0,7070,7080,Wire.hello())
+            val frames = mutableListOf<Pair<Long,ByteArray>>()
+            var now = 0L
+            run.run({now},{
+                if (run.latest.phase == Phase.STOP) assertEquals(2,run.latest.round)
+                if (now == first+7560) {
+                    assertEquals(Phase.VERIFY,run.latest.phase)
+                    assertTrue(run.respond(run.latest))
+                }
+                now += it
+                if (now == 1000L) now += 5
+                if (now == late) now += 2
+            },{now >= second+7240},{true},{it>=520},{true},{
+                Sample(when(now) {
+                    in 14720L until 14960L, in 33760L until 34000L -> Pad(rightX=.7f)
+                    in first-600..first+240, in second-600..second+240 -> Pad(r2=1f)
+                    in first+3680..first+5800, in second+2640..second+5080 -> Pad(l2=1f)
+                    else -> Pad()
+                },now)
+            },{
+                frames.add(now to it)
+                run.log.record(now,7060,7080,it)
+            })
+            val report=run.log.summary(348)
+            assertEquals(2,report.lines().count { it=="Takeoff 25    ·    Land 25 + 25    ·    Lift 0" })
+            assertTrue(report,"Land to check  3.32 s" in report)
+            assertTrue(report,"Run 2   ·   Unconfirmed   ·   L2 hold" in report)
+            for (s in listOf("1 / 2","L2 hold +4.28 s","Checked +7.60 s","Land +3.24 s",
+                "Stop +7.24 s","Land to stop  4.00 s","Startup to stick  14.96 s",
+                "Neutral before launch  402","Controls  1063","Takeoff  50","Land  100",
+                "Stop  24","Longest gap  45 ms","Mismatches  0")) assertTrue(report,s in report)
+            val launchCounts = listOf(first,second).map { start ->
+                frames.count { (t,p) -> t in start..start+1100 && p[10].toInt()==1 }
+            }
+            // On 0.5.1 the same inputs produced [26,25] or [25,26].
+            assertEquals(listOf(25,25),launchCounts)
+            assertArrayEquals(Wire.frame(Channels()),frames.single { it.first==late+1000 }.second)
+            for (at in listOf(first+4280,second+3240)) {
+                val flags=frames.filter { it.first in at..at+2040 }.map { it.second[10].toInt() }
+                assertEquals(List(25){2}+0+List(25){2}+0,flags)
+            }
+            assertEquals(second+7240,frames.first { it.second[10].toInt()==4 }.first)
+            assertTrue(frames.takeLast(24).all { it.second[10].toInt()==4 })
+        }
     }
 
     @Test fun practiceWaitsForL2AndLiveClockStartsAtFirstRequest() {

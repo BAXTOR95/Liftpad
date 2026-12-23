@@ -21,6 +21,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
     private var visible = false
     private var pending = false
     private var cancelling = false
+    private var cancelSource: String? = null
     private var link: BenchLink? = null
     private lateinit var practice: TriggerCycle
     private var summary: String? = null
@@ -180,7 +181,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
             }
         }
         start = button("Motor test…",amber) { confirmTest() }
-        cut = button("Stop motors    •    Circle",red) { abort() }
+        cut = button("Stop motors    •    Circle",red) { abort("Stop button pressed") }
         actions.addView(back,dp(94),dp(52))
         actions.addView(start,flex(52).apply { marginStart = dp(10) })
         actions.addView(again,flex(52).apply { marginStart = dp(10) })
@@ -239,6 +240,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         summary = null
         report = ""
         cancelling = false
+        cancelSource = null
         val run = TriggerSession(tuning)
         val current = BenchLink(this,tuning,false,run) { target, reason ->
             handler.post {
@@ -256,9 +258,13 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
                     run.stopAttempted -> "Emergency stop requested"
                     else -> run.log.headline()
                 }
+                val ending = when (reason) {
+                    "Test interrupted", "Setup cancelled" -> cancelSource ?: reason
+                    else -> reason.trimEnd('.')
+                }
                 summary = if (run.requested) {
-                    "${reason.trimEnd('.')}. Keep clear and disconnect power. Liftpad can’t verify motor response."
-                } else "${reason.trimEnd('.')}. Liftpad can’t read the light. Disconnect power before another test."
+                    "$ending. Keep clear and disconnect power. Liftpad can’t verify motor response."
+                } else "$ending. Liftpad can’t read the light. Disconnect power before another test."
                 scroll.scrollTo(0,0)
                 render()
             }
@@ -273,9 +279,10 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         current.start()
     }
 
-    private fun abort() {
+    private fun abort(source: String? = null) {
         pending = false
         val session = link ?: return
+        if (!cancelling && session.triggers?.stopAttempted != true) cancelSource = source
         cancelling = true
         session.close()
         render()
@@ -447,7 +454,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.isFromSource(InputDevice.SOURCE_GAMEPAD) || event.isFromSource(InputDevice.SOURCE_JOYSTICK)) {
             if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_BUTTON_B) {
-                if (link != null) abort() else if (hasWindowFocus()) finish()
+                if (link != null) abort("Circle pressed") else if (hasWindowFocus()) finish()
             }
             return true
         }

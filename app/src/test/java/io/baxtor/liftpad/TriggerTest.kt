@@ -73,6 +73,28 @@ class TriggerTest {
             assertEquals(Channels(),c.next(2500,Sample(neutral,2500)).channels)
         }
     }
+    @Test fun spareTicksStayCenteredAndAllowAnImmediateL2OrStop() {
+        for (exit in listOf("partial","land","stop")) {
+            val c = started()
+            for (t in 740L..1660L step 40)
+                assertEquals(MotorCommand.TAKEOFF,c.next(t,Sample(neutral,t)).command)
+            val partial = c.next(1676,Sample(Pad(r2=.65f),1676))
+            assertEquals(Phase.START,partial.phase)
+            assertArrayEquals(Wire.frame(Channels()),partial.packet())
+            when (exit) {
+                "partial" -> {
+                    assertArrayEquals(Wire.frame(Channels()),c.next(1693,Sample(Pad(l2=.65f),1693)).packet())
+                    assertTrue(c.next(1710,Sample(Pad(l2=.65f),1710)).channels.b < 128)
+                }
+                "land" -> {
+                    assertEquals(Phase.HOLD_L2,c.next(1693,Sample(down,1693)).phase)
+                    assertEquals(MotorCommand.LAND,c.next(2293,Sample(down,2293)).command)
+                }
+                "stop" -> assertEquals(MotorCommand.STOP,c.next(1693,center,false).command)
+            }
+        }
+    }
+
     @Test fun earlyL2CancelsTakeoffAndCannotRetriggerIt() {
         val c = started()
         assertEquals(Phase.HOLD_L2,c.next(810,Sample(down,810)).phase)

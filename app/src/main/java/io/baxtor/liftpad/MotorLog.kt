@@ -17,7 +17,9 @@ internal class MotorLog {
     private var confirmations = 0
     private val history = ArrayDeque<String>()
     private var landTime = -1L
-    private var landBursts = 0
+    private var runTakeoffs = 0
+    private var runLift = 0
+    private val landCounts = mutableListOf<Int>()
     private var previousLand = false
     private var stopTime = -1L
     var stickCenteredAt = -1L
@@ -53,7 +55,7 @@ internal class MotorLog {
         total++
         if (source != 7060 || dest != 7080 || !Wire.valid(data)) { different++; return }
         val isLand = data.contentEquals(reference[2])
-        if (isLand && !previousLand) landBursts++
+        if (isLand && !previousLand) landCounts.add(0)
         previousLand = isLand
         when {
             data.contentEquals(reference[0]) -> if (launch < 0) centered++
@@ -63,31 +65,45 @@ internal class MotorLog {
                     if (observed >= 0) landCause = null
                     launch = at
                     landTime = -1L
-                    landBursts = 0
+                    runTakeoffs = 0
+                    runLift = 0
+                    landCounts.clear()
                     observed = -1L
                     cycles++
                 }
+                runTakeoffs++
                 take++
             }
-            isLand -> { if (landTime < 0) landTime = at; land++ }
+            isLand -> {
+                if (landTime < 0) landTime = at
+                landCounts[landCounts.lastIndex]++
+                land++
+            }
             data.contentEquals(reference[3]) -> { if (stopTime < 0) stopTime = at; stop++ }
             // After launch a partial trigger may change one height field by up to 12.
             data[10].toInt() != 0 || launch < 0 || data[6] != 128.toByte() || data[9] != 128.toByte() ||
                 (7..8).count { data[it] != 128.toByte() } > 1 ||
                 (7..8).any { (data[it].toInt() and 255) !in 116..140 } -> different++
+            else -> runLift++
         }
     }
 
     // Timestamps describe local operations. This is a pilot report, never telemetry.
     private fun delay(a: Long, b: Long) = String.format(Locale.US,"%.2f s",(b-a)/1000.0)
 
+    private fun runPackets(): String {
+        val counts = if (landCounts.isEmpty()) "0" else landCounts.joinToString(" + ")
+        return "Takeoff $runTakeoffs    ·    Land $counts    ·    Lift $runLift"
+    }
+
     fun confirmStationary(at: Long) {
         if (launch < 0 || landTime < 0 || observed >= 0) return
         observed = at
         confirmations++
         if (history.size == 3) history.removeFirst()
-        val repeated = if (landBursts > 1) "   ·   $landBursts bursts" else ""
-        history.addLast("Run $cycles   ·   ${landCause?.label ?: "Land"} +${delay(launch,landTime)}   ·   Checked +${delay(launch,at)}$repeated")
+        val repeated = if (landCounts.size > 1) "   ·   ${landCounts.size} bursts" else ""
+        history.addLast("Run $cycles   ·   ${landCause?.label ?: "Land"} +${delay(launch,landTime)}$repeated\n" +
+            "Checked +${delay(launch,at)}    ·    Land to check  ${delay(landTime,at)}\n" + runPackets())
     }
 
     fun headline(): String = when {
@@ -104,24 +120,25 @@ internal class MotorLog {
 
     fun summary(frames: Int): String {
         return buildString {
-            if (history.isNotEmpty()) {
+            if (cycles > 0) {
                 append("Motor checks by pilot  $confirmations / $cycles\n")
-                for (entry in history) append("$entry\n")
+                for (entry in history) append("\n$entry\n")
                 if (observed >= 0 && stopTime >= 0) append("Emergency stop after confirmation\n")
                 append("\n")
             }
             if (launch >= 0 && observed < 0) {
-                append("Landing request  ·  ")
-                append(if (landTime < 0) "None sent" else landCause?.label ?: "Source unknown")
-                append("\nFrom takeoff    ")
+                append("Run $cycles   ·   Unconfirmed")
+                if (landTime >= 0) append("   ·   ${landCause?.label ?: "Source unknown"}")
+                append("\n")
                 append(if (landTime >= 0) "Land +${delay(launch,landTime)}" else "No land")
                 append(if (stopTime >= 0) "    ·    Stop +${delay(launch,stopTime)}" else "    ·    No stop sent")
                 if (landTime >= 0) {
-                    append("\nLand bursts  $landBursts")
+                    append("\nLand bursts  ${landCounts.size}")
                     if (stopTime >= 0) append("    ·    Land to stop  ${delay(landTime,stopTime)}")
                 }
-                append("\n\n")
+                append("\n${runPackets()}\n\n")
             }
+            if (cycles > 0) append("Session totals\n")
             append("Camera frames  $frames    ·    Controls  $total")
             if (hello < 0) { append("\nNo startup packet sent."); return@buildString }
             if (first < 0) { append("\nNo controls sent."); return@buildString }
