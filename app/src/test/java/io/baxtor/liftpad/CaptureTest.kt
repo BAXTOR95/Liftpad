@@ -9,7 +9,8 @@ import java.nio.ByteOrder
 
 /** Optional offline regression suite. No capture files are packaged with the project. */
 class CaptureTest {
-    private fun inspect(file: File, expected: Int, bad: Int, ordinary: Int): List<ByteArray> {
+    private fun inspect(file: File, expected: Int, bad: Int, ordinary: Int,
+                        onPacket: (Long) -> Unit = {}): List<ByteArray> {
         val controls = mutableListOf<ByteArray>()
         val src = ByteBuffer.wrap(file.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
         require(src.int == 0xa1b2c3d4.toInt())
@@ -34,6 +35,7 @@ class CaptureTest {
             val h = (u(0) and 15) * 4
             if (h < 20 || h + 8 > length || port(h+2) != Wire.DEST) continue
             val p = packet.copyOfRange(h+8, length)
+            onPacket(time)
             if (port(h) == Wire.HELLO_PORT) {
                 hello++
                 assertArrayEquals(Wire.hello(), p)
@@ -67,7 +69,22 @@ class CaptureTest {
         assumeTrue(dir != null)
         val path = File(dir,"PCAPdroid_22_Dec_20_07_51.pcap")
         assumeTrue(path.isFile)
-        val controls = inspect(path,1370,0,828)
+        val times = mutableListOf<Long>()
+        val controls = inspect(path,1370,0,828) { times.add(it) }
+        val firstLaunch = controls.indexOfFirst { it[10].toInt()==1 }
+        assertEquals(138,firstLaunch)
+        assertEquals(7061219L,times[1]-times[0])
+        assertEquals(5602751L,times[firstLaunch+1]-times[1])
+        assertTrue(controls.take(firstLaunch).all { it.contentEquals(Wire.frame(Channels())) })
+        assertTrue(controls.drop(firstLaunch).take(25).all { it[10].toInt()==1 })
+        val log = MotorLog()
+        log.record(0,7070,7080,Wire.hello())
+        controls.take(firstLaunch+25).forEachIndexed { i,p ->
+            log.record((times[i+1]-times[0])/1000,7060,7080,p)
+        }
+        val report = log.summary(0)
+        for (field in listOf("7.06 s","5.60 s","Neutral before launch  138","Takeoff  25","Mismatches  0"))
+            assertTrue(report,report.contains(field))
         val counts = controls.groupingBy { it[10].toInt() }.eachCount()
         assertEquals(mapOf(0 to 828, 1 to 267, 2 to 241, 3 to 10, 4 to 24),counts)
         var single = 0

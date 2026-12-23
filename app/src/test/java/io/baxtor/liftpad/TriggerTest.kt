@@ -92,7 +92,7 @@ class TriggerTest {
         val session=TriggerSession(TriggerCycle(Tuning()))
         fun run(
             route:(Long)->Boolean={true}, video:(Long)->Boolean={true}, ui:(Long)->Boolean={true},
-            read:(Long)->Pad={if(it<1600) Pad() else Pad(r2=1f)},
+            read:(Long)->Pad={if(it<12460) Pad() else Pad(r2=1f)},
             onSend:(ByteArray)->Unit={}
         ) {
             session.run({now},{now+=it},{closed},{route(now)},video,ui,
@@ -104,8 +104,8 @@ class TriggerTest {
         for (manual in listOf(false,true)) {
             val r=Rig()
             r.run(read={when {
-                it<1600 -> neutral
-                manual && it in 3800L..4600L -> down
+                it<12460 -> neutral
+                manual && it in 14660L..15460L -> down
                 else -> up
             }})
             val f=r.flags()
@@ -113,7 +113,7 @@ class TriggerTest {
             assertEquals(25,f.count {it==2})
             assertEquals(24,f.count {it==4})
             assertTrue(f.takeLast(24).all{it==4})
-            assertEquals(if(manual)4400 else 8200,f.indexOf(2)*40)
+            assertEquals(if(manual)15260 else 19060,7060+f.indexOf(2)*40)
             assertTrue(r.data.all { Wire.valid(it) && it[10].toInt() in setOf(0,1,2,4) })
             assertEquals(Phase.DONE,r.session.latest.phase)
             assertThrows(IllegalStateException::class.java) {r.run()}
@@ -122,8 +122,8 @@ class TriggerTest {
     @Test fun stopWinsOnDisconnectCameraLossRouteChangeAndUiTimeout() {
         for (mode in 0..3) {
             val r=Rig()
-            r.run(route={mode!=0 || it<2360}, video={mode!=1 || it<2360},
-                ui={mode!=2 || it<2360}, onSend={if(mode==3 && r.now>=2320) r.closed=true})
+            r.run(route={mode!=0 || it<13220}, video={mode!=1 || it<13220},
+                ui={mode!=2 || it<13220}, onSend={if(mode==3 && r.now>=13180) r.closed=true})
             assertTrue(r.session.requested)
             assertFalse(r.session.landing)
             assertEquals(24,r.session.stopSends)
@@ -133,7 +133,7 @@ class TriggerTest {
     @Test fun unsentOrFailedStartCannotLeakAnotherTakeoff() {
         val before=Rig()
         before.run(video={false})
-        assertTrue(before.flags().all {it==0})
+        assertTrue(before.data.isEmpty())
         assertFalse(before.session.requested)
         val r=Rig()
         assertThrows(java.io.IOException::class.java) {
@@ -145,7 +145,7 @@ class TriggerTest {
     }
     @Test fun stopDuringHoldAndNoInputTimeoutDoNotSendActions() {
         val r=Rig()
-        r.run(onSend={ if (r.now>=2000) r.closed=true })
+        r.run(onSend={ if (r.now>=12860) r.closed=true })
         assertTrue(r.flags().all{it==0})
         val idle=Rig()
         idle.run(read={neutral})
@@ -156,7 +156,7 @@ class TriggerTest {
         var now = 20000L
         val session = TriggerSession(TriggerCycle(Tuning()))
         session.run({now},{now+=it},{false},{true},{true},{true},
-            { if (now<22000) Sample(neutral,19500) else Sample(up,now) },
+            { if (now<32460) Sample(neutral,19500) else Sample(up,now) },
             { assertEquals(0,it[10].toInt()) })
         assertFalse(session.requested)
         assertEquals(0,session.stopSends)
@@ -166,11 +166,53 @@ class TriggerTest {
         var now=0L
         val session=TriggerSession(TriggerCycle(Tuning()))
         val flags=mutableListOf<Int>()
-        session.run({now},{now+=it; if(now==2400L) now+=1000L},{false},{true},{true},{true},
-            { Sample(if(now>=1600L) up else neutral,now) },{ flags.add(it[10].toInt()) })
+        session.run({now},{now+=it; if(now==13260L) now+=1000L},{false},{true},{true},{true},
+            { Sample(if(now>=12460L) up else neutral,now) },{ flags.add(it[10].toInt()) })
         assertEquals("Timing gap",session.reason)
         assertTrue(session.takeoffSends in 1..24)
         assertEquals(List(24){4},flags.takeLast(24))
         assertFalse(2 in flags)
+    }
+
+    @Test fun cameraThenCenteredControlsAndNoQueuedLaunch() {
+        val r = Rig()
+        val sends = mutableListOf<Long>()
+        r.run(read = { if (it in 1000L..14800L || it>=15700L) up else neutral },
+            onSend = { sends.add(r.now) })
+        assertEquals(7060L, sends.first())
+        val first = r.flags().indexOf(1)
+        assertEquals(16300L, sends[first])
+        assertTrue(r.data.take(first).all { it.contentEquals(Wire.frame(Channels())) })
+        assertEquals(25,r.session.takeoffSends)
+        assertEquals(24,r.session.stopSends)
+        val early = Rig()
+        early.run(read = { if (it >= 11000L) up else neutral })
+        assertFalse(early.session.requested)
+        assertTrue(early.flags().all { it==0 })
+    }
+
+    @Test fun cameraOnlyPhaseIsInterruptibleAndSendsNoControls() {
+        val closed = Rig()
+        closed.run(ui = { it<5800L })
+        assertTrue(closed.data.isEmpty())
+        assertFalse(closed.session.requested)
+        val lost = Rig()
+        lost.run(route = { it<5100L })
+        assertTrue(lost.data.isEmpty())
+        val late = Rig()
+        var first = -1L
+        late.run(video = { it>=8800L }, read = { neutral }, onSend = { if(first<0) first=late.now })
+        assertTrue(first in 8800L..8840L)
+        assertTrue(late.flags().all{it==0})
+    }
+
+    @Test fun finishImmediatelyIfLinkDropsDuringNewCountdown() {
+        val r=Rig()
+        r.run(onSend={ if (r.now>=8700L) r.closed=true })
+        assertTrue(r.data.isNotEmpty())
+        assertFalse(r.session.requested)
+        assertTrue(r.flags().all {it==0})
+        assertEquals(0,r.session.stopSends)
+        assertTrue(r.now < 9000L)
     }
 }

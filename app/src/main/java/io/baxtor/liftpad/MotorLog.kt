@@ -1,0 +1,83 @@
+package io.baxtor.liftpad
+
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.util.Locale
+
+/** Only completed local send calls. No camera data, network names or device identifiers. */
+internal class MotorLog {
+    private var hello = -1L
+    private var first = -1L
+    private var previous = -1L
+    private var launch = -1L
+    private var videoPort = -1
+    private var controlPort = -1
+    private var destination = -1
+    private var maxGap = 0L
+    private var centered = 0
+    private var take = 0
+    private var land = 0
+    private var stop = 0
+    private var different = 0
+    private var total = 0
+
+    // Independent vectors from the labeled RCFPVPro capture. Never sent by this class.
+    private fun bytes(hex: String) = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+    private val reference = listOf("0000","0101","0202","0404").map {
+        bytes("cc5a0183096680808080" + it + "9974")
+    }
+
+    fun record(at: Long, source: Int, dest: Int, data: ByteArray) {
+        if (hello < 0) {
+            if (source != 7070 || dest != 7080 || !data.contentEquals(bytes("cc5a01820236b7"))) different++
+            hello = at
+            videoPort = source
+            destination = dest
+            return
+        }
+        if (first < 0) { first = at; controlPort = source }
+        if (previous >= 0) maxGap = maxOf(maxGap,at - previous)
+        previous = at
+        total++
+        if (source != 7060 || dest != 7080 || !Wire.valid(data)) { different++; return }
+        when {
+            data.contentEquals(reference[0]) -> if (launch < 0) centered++
+            data.contentEquals(reference[1]) -> { if (launch < 0) launch = at; take++ }
+            data.contentEquals(reference[2]) -> land++
+            data.contentEquals(reference[3]) -> stop++
+            // After launch a partial trigger may change one height field by up to 12.
+            data[10].toInt() != 0 || launch < 0 || data[6] != 128.toByte() || data[9] != 128.toByte() ||
+                (7..8).count { data[it] != 128.toByte() } > 1 ||
+                (7..8).any { (data[it].toInt() and 255) !in 116..140 } -> different++
+        }
+    }
+
+    fun summary(frames: Int): String {
+        fun delay(a: Long, b: Long) = String.format(Locale.US,"%.2f s",(b-a)/1000.0)
+        return buildString {
+            append("Camera frames  $frames    ·    Controls  $total")
+            if (hello < 0) { append("\nNo startup packet sent."); return@buildString }
+            if (first < 0) { append("\nNo controls sent."); return@buildString }
+            append("\nUDP  $videoPort / $controlPort  →  $destination")
+            append("\nCamera only  ${delay(hello,first)}")
+            if (launch >= 0) append("    ·    Centered  ${delay(first,launch)}")
+            append("\nNeutral before launch  $centered")
+            append("\nTakeoff  $take    ·    Land  $land    ·    Stop  $stop")
+            append("\nLongest gap  $maxGap ms    ·    Mismatches  $different")
+        }
+    }
+}
+
+/** Local sending boundary shared by the motor test and the loopback regression test. */
+internal class MotorSender(
+    private val host: InetAddress,
+    private val log: MotorLog,
+    private val clock: () -> Long
+) {
+    fun send(socket: DatagramSocket, data: ByteArray) {
+        val packet = DatagramPacket(data, data.size, host, Wire.DEST)
+        socket.send(packet)
+        log.record(clock(), socket.localPort, packet.port, data)
+    }
+}

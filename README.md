@@ -1,10 +1,30 @@
-# Liftpad Lab 0.4.0
+# Liftpad Lab 0.4.1
 
-Liftpad Lab is a native Android app for testing the WiFiUFO camera connection and a DualSense control layout. The supplied APK updates **Liftpad Lab 0.3.1**, 0.3.0 or 0.2.0. These releases use the same application ID (`io.baxtor.liftpad.lab`) and signing certificate. Android should offer an update. You can leave Lab installed. Liftpad 0.1.0 is a separate app with separate tuning settings. Copy any desired values from Tune before removing 0.1.0. The new APK keeps the Lab name so you can tell the installations apart.
+Liftpad Lab is a native Android app for testing the WiFiUFO camera connection and a DualSense control layout. The supplied APK updates **Liftpad Lab 0.4.0**, 0.3.1, 0.3.0 or 0.2.0. These releases use the same application ID (`io.baxtor.liftpad.lab`) and signing certificate. Android should offer an update. You can leave Lab installed. Liftpad 0.1.0 is a separate app with separate tuning settings. Copy any desired values from Tune before removing 0.1.0. The new APK keeps the Lab name so you can tell the installations apart.
 
 This is a debug build for offline use and bench testing with all propellers removed. Keep the drone grounded. Takeoff, landing, emergency stop and behavior after signal loss are unverified.
 
-## Triggers in 0.4.0
+## Diagnostic update in 0.4.1
+
+The 0.4.0 recording showed a complete local send cycle and live video. The motors stayed still. The pilot confirmed that they spun during the labeled RCFPVPro capture. The cause is still open. This update changes the timing of the optional motor test, keeps the same takeoff, land and stop bytes, and adds local send diagnostics. It does not increase throttle or repeat a takeoff after the initial burst.
+
+In the labeled capture, the first control followed the camera request by 7.061 seconds. It took another 5.603 seconds and 138 centered frames before the first takeoff packet. The first two captures used shorter delays. Some of the delay may simply be the pilot navigating the app. Version 0.4.1 waits at least 7.06 seconds for the camera, then sends centered controls for at least 5 seconds and 125 packets before enabling the usual 0.6 second R2 hold. A human response adds time. Holding R2 during startup cannot queue a takeoff. Release it and wait for **Ready for R2**.
+
+The final screen shows completed local UDP sends and decoded camera frames. Take a screenshot before moving a stick. The test keeps no video or packet log on disk. It does not measure delivery or motor response.
+
+![Simulated motor report with example counts](docs/motor-report.png)
+
+| Reading | Interpretation |
+| --- | --- |
+| UDP | Local camera and control ports, followed by the destination port. Expected values are 7070, 7060 and 7080. |
+| Camera only, Centered | Time between the local startup send and first control, then between the first control and first recognized takeoff request. |
+| Takeoff, Land, Stop | Number of matching packets. A typical uninterrupted cycle has about 25, 25 and 24. These are repeated packets for one cycle. |
+| Longest gap | Maximum time between completed control sends, including stop packets. The target spacing is 40 ms. |
+| Mismatches | Unexpected local ports, invalid frames or an unrecognized payload. This count excludes timing and ignores the drone’s response. |
+
+Keep the controller and phone stationary after the cycle until you have checked the motors and safely disconnected power. If RCFPVPro and Liftpad both fail under the same conditions, pause the software tests. If only Liftpad fails, keep the test summary for comparison. The phone does not measure the drone battery level.
+
+## Triggers
 
 Use **Triggers** at the top of the controller card. This opens **Practice**, which is offline. With the drone off, pair your DualSense and move a stick, then let it center. Practice works with an analog controller. A controller that only reports digital trigger buttons is unsupported here. R1 is unnecessary.
 
@@ -26,7 +46,7 @@ These labels describe commands. There is no confirmation of motor state, altitud
 
 1. Disconnect the battery before removing all four propellers. Put the drone on a stable, level bench. Keep the original remote off and keep people, pets and loose objects clear. Make sure you can disconnect the battery safely without reaching over the motors. If you cannot, stay in Practice.
 2. Close RCFPVPro and PCAPdroid. Power on the drone and join its Wi-Fi. Open **Triggers**. Move a stick and release it. **Motor test** becomes available in the ready state. This separate test has two confirmations. Enabling the test starts the link. It does not request takeoff.
-3. With the link open, move a stick slightly and release it so the app gets a new centered reading. Wait for **Ready for R2**. The test needs a recent camera image and a recognized controller. It times out without takeoff after 20 seconds. If you see **Release the controls**, let go of both sticks and triggers.
+3. While **Camera only** is counting down, move a stick slightly and release it so the app gets a new centered reading. Let **Centered controls** finish. Wait for **Ready for R2**. The test needs a recent camera image and a recognized controller. It times out without takeoff after 20 seconds. If you see **Release the controls**, let go of both sticks and triggers.
 4. Hold R2 fully for 0.6 seconds, then release it. Observe from a distance. Hold L2 fully for 0.6 seconds to request normal landing. Watch whether the motors slow during the landing request or only during the subsequent stop. Circle or the on-screen red button requests an early stop. Disconnect power after the test. If the response is unexpected, stop the test and disconnect power when safe.
 5. The test permits one cycle. There is no automatic rearming. To leave the summary, move a stick and release it. A new live run requires both confirmations again.
 
@@ -111,7 +131,7 @@ Open this directory in Android Studio with JDK 17, Android SDK Platform 35 and B
 
 On Windows, run `gradlew.bat :app:assembleDebug :app:testDebugUnitTest`. On macOS or Linux, run `./gradlew :app:assembleDebug :app:testDebugUnitTest`. The APK appears in `app/build/outputs/apk/debug/`. Gradle 8.11.1, AGP 8.9.2, Kotlin 2.1.10, minSdk 26, targetSdk 35. Sony lists Android 12 or newer for DualSense support.
 
-Tests use loopback UDP for the camera request and response, simulated Android views for the document picker, and synthetic image fragments. They also cover the packet format, malformed frames, independent controls, dead zones, proportional trigger mixing, bounded output, timeout and release behavior, camera fragment handling and Android UI behavior. The optional capture tests read the original PCAPdroid files from an absolute directory specified by the environment variable `LIFTPAD_CAPTURES`. These tests skip if the variable is unset. The labeled test uses PCAPdroid_22_Dec_20_07_51.pcap. Raw captures stay out of the project. To save Robolectric renders set `LIFTPAD_SCREENSHOTS` to an existing directory before running tests with `--rerun-tasks`.
+Tests use loopback UDP for the camera request and response and the motor sequence (127.0.0.1 on ports 7060, 7070 and 7080), simulated Android views for the document picker, and synthetic image fragments. They also cover the packet format, malformed frames, independent controls, dead zones, proportional trigger mixing, bounded output, timeout and release behavior, camera fragment handling and Android UI behavior. The optional capture tests read the original PCAPdroid files from an absolute directory specified by the environment variable `LIFTPAD_CAPTURES`. These tests skip if the variable is unset. The labeled test uses PCAPdroid_22_Dec_20_07_51.pcap. Raw captures stay out of the project. To save Robolectric renders set `LIFTPAD_SCREENSHOTS` to an existing directory before running tests with `--rerun-tasks`.
 
 ## What the captures establish
 
@@ -144,7 +164,8 @@ All production Kotlin files are under `app/src/main/java/io/baxtor/liftpad/`.
 
 * `TriggerActivity.kt` separates offline practice and the real motor test.
 * `TriggerCycle.kt` implements the input gestures, time limits and mutually exclusive command encoding.
-* `TriggerSession.kt` handles the live one-cycle test, preconditions and stop sequence.
+* `TriggerSession.kt` handles the startup delays, live one-cycle test, preconditions and stop sequence.
+* `MotorLog.kt` checks successful local sends against the captured action bytes and summarizes timing and port information.
 * `AndroidPad.kt` reads Android axes with alternate mappings for right stick and analog triggers.
 * `Controls.kt` contains the mixer, frame encoder and output gate.
 * `BenchLink.kt` owns the two Wi-Fi sockets, timer, sender and receiver threads.

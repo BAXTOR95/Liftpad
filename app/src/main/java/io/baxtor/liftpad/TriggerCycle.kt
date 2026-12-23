@@ -8,7 +8,7 @@ internal enum class MotorCommand(val code: Int) {
     NONE(0), TAKEOFF(1), LAND(2), STOP(4)
 }
 
-internal enum class Phase { WAITING, CENTER, READY, HOLD_R2, START, ACTIVE, HOLD_L2, LAND, SETTLE, STOP, DONE }
+internal enum class Phase { WAITING, CAMERA, NEUTRAL, CENTER, READY, HOLD_R2, START, ACTIVE, HOLD_L2, LAND, SETTLE, STOP, DONE }
 
 internal data class TriggerOutput(
     val phase: Phase,

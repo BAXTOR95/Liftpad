@@ -66,9 +66,10 @@ internal class BenchLink(
         video.soTimeout = 200
         video.receiveBufferSize = 1024 * 1024
         if (stop.get()) return
-        send(video, Wire.hello())
+        val sender = triggers?.let { MotorSender(peer,it.log) { SystemClock.uptimeMillis() } }
+        if (sender != null) sender.send(video, Wire.hello()) else send(video, Wire.hello())
         thread(name = "Bench camera", isDaemon = true) { readCamera(video) }
-        if (triggers != null) {
+        if (triggers != null && sender != null) {
             triggers.run(
                 clock = { SystemClock.uptimeMillis() },
                 pause = { Thread.sleep(it) },
@@ -79,9 +80,12 @@ internal class BenchLink(
                     decoded >= 2 && frame != null &&
                         SystemClock.elapsedRealtime() - frame.whenMs in 0L..599L
                 },
-                uiOk = { now -> now - lastUiMs in 0L..300L },
+                uiOk = {
+                    val last = lastUiMs
+                    SystemClock.uptimeMillis() - last in 0L..300L
+                },
                 input = { sample.get() },
-                write = { send(control, it) }
+                write = { sender.send(control, it) }
             )
             return
         }

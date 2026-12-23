@@ -115,4 +115,39 @@ class TriggerUiTest {
     }
     @Test @Config(qualifiers="w412dp-h892dp-port-mdpi") fun portrait()=verify("triggers")
     @Test @Config(qualifiers="w892dp-h412dp-land-mdpi") fun landscape()=verify("triggers-land")
+
+    @Test @Config(qualifiers="w412dp-h892dp-port-mdpi")
+    fun localSummaryIsReadableAndDoesNotOfferRestart() {
+        val life=Robolectric.buildActivity(TriggerActivity::class.java).setup()
+        life.windowFocusChanged(true)
+        val a=life.get()
+        val root=a.window.decorView
+        val loop=shadowOf(Looper.getMainLooper())
+        val log=MotorLog()
+        log.record(0,7070,7080,Wire.hello())
+        var current=7060L
+        for ((cmd, count) in listOf(MotorCommand.NONE to 145,MotorCommand.TAKEOFF to 25,
+            MotorCommand.NONE to 42,MotorCommand.LAND to 25,MotorCommand.NONE to 20,MotorCommand.STOP to 24)) {
+            repeat(count) {
+                log.record(current,7060,7080,TriggerOutput(Phase.READY,cmd).packet())
+                current+=40
+            }
+        }
+        fun field(k:String,v:String) {
+            a.javaClass.getDeclaredField(k).apply { isAccessible=true; set(a,v) }
+        }
+        field("report",log.summary(155))
+        field("summary","Cycle complete. Keep clear and disconnect power. Local sends only. Motor response unknown.")
+        loop.idleFor(200,TimeUnit.MILLISECONDS)
+        val shown=nodes(root).filterIsInstance<TextView>().filter { it.isShown }
+        assertTrue(shown.any { it.text=="Test ended" })
+        val details=shown.single { it.text.contains("Mismatches  0") }
+        assertTrue(details.text.contains("Takeoff  25"))
+        assertFalse(shown.any { it.text=="Motor test…" || it.text.startsWith("Stop motors") })
+        val pos=IntArray(2)
+        details.getLocationOnScreen(pos)
+        assertTrue(pos[1]+details.height < root.height)
+        shot(root,"motor-report")
+        life.pause().stop().destroy()
+    }
 }

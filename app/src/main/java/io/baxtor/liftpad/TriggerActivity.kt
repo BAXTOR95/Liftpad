@@ -24,6 +24,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
     private var link: BenchLink? = null
     private lateinit var practice: TriggerCycle
     private var summary: String? = null
+    private var report = ""
     private var result = TriggerOutput(Phase.WAITING)
     private lateinit var badge: TextView
     private lateinit var title: TextView
@@ -205,6 +206,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
 
     private fun begin() {
         summary = null
+        report = ""
         cancelling = false
         val run = TriggerSession(TriggerCycle(tuning))
         val current = BenchLink(this,tuning,false,run) { target, reason ->
@@ -216,12 +218,11 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
                 practice = TriggerCycle(tuning)
                 sawCenter = false
                 result = TriggerOutput(Phase.WAITING)
+                report = run.log.summary(target.decoded)
                 summary = if (run.requested) {
-                    val take = if (run.takeoffSends > 0) "Takeoff sent" else "Takeoff send failed"
-                    val land = if (run.landing) "Landing sent" else "No landing request"
-                    val stopped = if (run.stopSends > 0) "Stop sent" else "Stop send failed"
-                    "${reason.trimEnd('.')}. $take. $land. $stopped. Check the motors and disconnect the battery. Delivery unconfirmed."
-                } else "$reason. No takeoff sent."
+                    val warning = if (run.stopSends == 0) " Stop send failed." else ""
+                    "${reason.trimEnd('.')}.$warning Keep clear and disconnect power. Local sends only. Motor response unknown."
+                } else "${reason.trimEnd('.')}. No takeoff sent."
                 scroll.scrollTo(0,0)
                 render()
             }
@@ -282,7 +283,10 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         badge.background = box(if (live || end) 0xff42301e.toInt() else 0xff183a38.toInt())
         badge.setTextColor(color)
         val phase = if (cancelling) Phase.STOP else result.phase
+        val count = (result.remainingMs+999)/1000
         val pair = when (phase) {
+            Phase.CAMERA -> "Camera only  ·  $count s" to "Move a stick slightly and release it. Keep both triggers released."
+            Phase.NEUTRAL -> "Centered controls  ·  $count s" to "Wait for Ready for R2. An early press won’t start the test."
             Phase.WAITING -> if (live) "Connecting" to "Leave both triggers released. Waiting for a fresh camera image."
                 else "Connect your controller" to "Move a DualSense stick and let it return to center."
             Phase.CENTER -> "Release the controls" to "Move a stick, then release both sticks and triggers."
@@ -299,15 +303,16 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         title.text = if (end) "Test ended" else pair.first
         hint.text = if (end) summary else pair.second
         title.setTextColor(if (live && phase == Phase.STOP) red else light)
-        val seconds = if (result.remainingMs > 0) "   ·   Land in ${(result.remainingMs+999)/1000} s" else ""
+        val seconds = if (count > 0 && phase in listOf(Phase.ACTIVE,Phase.HOLD_L2)) "   ·   Land in $count s" else ""
         detail.text = when {
-            end -> "Move a stick and center it to return to practice."
-            live -> "${session!!.triggers!!.sent} sent   ·   Unconfirmed$seconds"
+            end -> "$report\n\nMove a stick and center it to return to practice."
+            live -> "${session!!.triggers!!.sent} controls   ·   ${session.decoded} frames$seconds"
             else -> "Offline   ·   No Wi-Fi output$seconds"
         }
         connected.text = physical()?.name ?: "Waiting for DualSense"
         l2.progress = (sample.raw.l2*1000).toInt()
         r2.progress = (sample.raw.r2*1000).toInt()
+        progress.visibility = if (end) View.GONE else View.VISIBLE
         progress.progress = (result.progress*1000).toInt()
         instructions.visibility = if (live || end) View.GONE else View.VISIBLE
         val img = session?.picture?.get()?.takeIf { !cancelling && SystemClock.elapsedRealtime() - it.whenMs in 0L..599L }
