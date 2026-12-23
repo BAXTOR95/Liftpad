@@ -41,6 +41,12 @@ internal class MotorLog {
     private var directionPackets = 0
     private var directionLights = 0
     private var directionDelay = ""
+    private var directionMinA = 128
+    private var directionMaxA = 128
+    private var directionMinC = 128
+    private var directionMaxC = 128
+    private var directionLast = -1L
+    private var directionFirst = -1L
     private var reconnects = 0
     private var reconnectPackets = 0
     private var lastReconnectDelay = ""
@@ -131,7 +137,24 @@ internal class MotorLog {
             }
             directionOpen && observed >= 0 && data[10].toInt() == 0 &&
                 data[7] == 128.toByte() && data[9] == 128.toByte() &&
-                listOf(6,8).all { (data[it].toInt() and 255) in 116..140 } -> directionPackets++
+                (data[6].toInt() and 255) in 86..170 && (data[8].toInt() and 255) in 116..140 -> {
+                val a = data[6].toInt() and 255
+                val c = data[8].toInt() and 255
+                if (directionLast < 0) {
+                    directionFirst = at
+                    directionMinA = a
+                    directionMaxA = a
+                    directionMinC = c
+                    directionMaxC = c
+                    directionDelay = delay(lastStop,at)
+                }
+                directionMinA = minOf(directionMinA,a)
+                directionMaxA = maxOf(directionMaxA,a)
+                directionMinC = minOf(directionMinC,c)
+                directionMaxC = maxOf(directionMaxC,c)
+                directionPackets++
+                directionLast = at
+            }
             observed >= 0 -> different++
             // After launch a partial trigger may change one height field by up to 12.
             data[10].toInt() != 0 || launch < 0 || data[6] != 128.toByte() || data[9] != 128.toByte() ||
@@ -142,7 +165,6 @@ internal class MotorLog {
     }
 
     // Called immediately after recording the first successful send for a gesture or timer.
-    // A held press can have two bursts while still being a single request.
     fun noteLandingRequest(number: Int, cause: LandCause?) {
         if (number == 1) landCause = cause else lastRetry = previous
         landRequests = number
@@ -154,9 +176,9 @@ internal class MotorLog {
         lastStopOrigin = source
     }
 
-    fun noteDirection(at: Long) {
+    fun noteDirection() {
         directionOpen = true
-        directionDelay = delay(lastStop,at)
+        directionLast = -1L
     }
 
     fun noteDirectionCheck() {
@@ -261,7 +283,10 @@ internal class MotorLog {
                     append("Stop checks  $checkedStops    ·    Last via ${lastStopOrigin?.label}\n")
                     if (directionPackets > 0) {
                         append("Direction packets  $directionPackets   ·   Still checks  $directionChecks\n")
-                        append("Last stop to movement  $directionDelay\n")
+                        if (directionLast >= 0) {
+                            append("Last stop to movement  $directionDelay\n")
+                            append("Right stick span  ${delay(directionFirst,directionLast)}   ·   A $directionMinA–$directionMaxA   ·   C $directionMinC–$directionMaxC\n")
+                        }
                         append("No rapid blink reported after movement  $directionLights\n")
                     }
                     if (reconnects > 0) {

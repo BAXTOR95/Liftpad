@@ -17,7 +17,6 @@ class RepeatSessionTest {
         fun times(code:Int) = frames.filter { it.second[10].toInt() == code }.map { it.first }
         fun play(
             pad:(Long)->Pad = ::first,
-            hold:(Long)->Long = {-1L},
             video:(Long)->Boolean = { it>=200 },
             ui:(Long)->Boolean = {true},
             route:(Long)->Boolean = {true},
@@ -29,7 +28,7 @@ class RepeatSessionTest {
                 states[now]=session.latest
                 tick(session.latest)
                 now+=it
-            },{cancelled},{route(now)},video,ui,{Sample(pad(now),now,hold(now))},{
+            },{cancelled},{route(now)},video,ui,{Sample(pad(now),now)},{
                 assertTrue("invalid packet",Wire.valid(it))
                 frames.add(now to it)
                 send(it)
@@ -55,7 +54,7 @@ class RepeatSessionTest {
         }
     }
 
-    @Test fun crossJustAfterSixSecondsStillControlsBothBurstsInManualMode() {
+    @Test fun crossAfterSixSecondsStillRequestsOneLandingInManualMode() {
         // Replay the ordering in the 0.6.0 recording. Cross was held about 0.45 s
         // after the old timer had already requested a single landing burst.
         for (mode in listOf(CycleMode.MANUAL,CycleMode.TIMED)) {
@@ -67,7 +66,7 @@ class RepeatSessionTest {
             }},tick={ if (now==20000L) cancelled=true })
             if (mode==CycleMode.MANUAL) {
                 assertEquals(LandCause.CROSS,r.session.log.landCause)
-                assertEquals(listOf(8640L,9680L),r.times(2).chunked(25).map { it.first() })
+                assertEquals(listOf(8640L),r.times(2).chunked(25).map { it.first() })
                 assertEquals(Phase.VERIFY,r.states[20000L]!!.phase)
                 r.stopOnlyFrom(20040L)
             } else {
@@ -143,7 +142,7 @@ class RepeatSessionTest {
         }
     }
 
-    @Test fun twoBurstsRemainOneRequestWhetherConfirmedOrCutWithCircle() {
+    @Test fun heldCrossGivesOneBurstWhetherConfirmedOrCutWithCircle() {
         // Relative times from the two 0.6.1 reports. No assumed drone feedback.
         for (confirmedByPilot in listOf(true,false)) {
             val r=Rig(TriggerSession(Tuning()))
@@ -159,9 +158,9 @@ class RepeatSessionTest {
                     assertTrue(session.respond(out))
                 if (!confirmedByPilot && now==launch+56200) cancelled=true
             })
-            assertEquals(listOf(cross,cross+1040),r.times(2).chunked(25).map { it.first() })
+            assertEquals(listOf(cross),r.times(2).chunked(25).map { it.first() })
             val report=r.session.log.summary(0)
-            for (s in listOf("1 landing request","Land 25 + 25", "Mismatches  0"))
+            for (s in listOf("1 landing request","Land 25    ·", "Mismatches  0"))
                 assertTrue(report,s in report)
             if (confirmedByPilot) {
                 assertEquals(1,r.session.confirmed)
@@ -174,7 +173,7 @@ class RepeatSessionTest {
         }
     }
 
-    @Test fun freshCrossAfterTwoBurstsCanRetryWithoutAcceptingOldChecksOrRestoringLift() {
+    @Test fun freshCrossAfterOneBurstCanRetryWithoutAcceptingOldChecksOrRestoringLift() {
         val r=Rig(TriggerSession(Tuning()))
         r.session.log.record(0,7070,7080,Wire.hello())
         var firstCheck:TriggerOutput?=null
@@ -208,14 +207,14 @@ class RepeatSessionTest {
             }
             19320L -> assertTrue(session.respond(out))
         }})
-        assertEquals(listOf(11800L,12840L,15160L,16800L,17840L),r.times(2).chunked(25).map{it.first()})
-        assertEquals(125,r.times(2).size)
+        assertEquals(listOf(11800L,15160L,16800L),r.times(2).chunked(25).map{it.first()})
+        assertEquals(75,r.times(2).size)
         assertEquals(25,r.times(1).size)
         assertTrue(r.frames.filter { it.first>=11800 }.all { (_,p)->(6..9).all { p[it]==128.toByte() } })
         assertEquals(1,r.session.confirmed)
         assertTrue(r.times(4).isEmpty())
         val report=r.session.log.summary(0)
-        for (s in listOf("3 landing requests","Last retry +14.60 s","5 bursts","Land 125 total","Mismatches  0"))
+        for (s in listOf("3 landing requests","Last retry +14.60 s","3 bursts","Land 25 + 25 + 25","Mismatches  0"))
             assertTrue(report,s in report)
     }
 
@@ -229,7 +228,7 @@ class RepeatSessionTest {
             t<8000 -> Pad()
             else -> Pad(crossAt=8000,crossHeld=true)
         }},tick={ if(now==16800L) cancelled=true })
-        assertEquals(listOf(4160L,8000L,9040L),r.times(2).chunked(25).map{ it.first() })
+        assertEquals(listOf(4160L,8000L),r.times(2).chunked(25).map{ it.first() })
         assertEquals(2,r.states[16800]!!.landAttempt)
         r.stopOnlyFrom(16840L)
     }
@@ -323,7 +322,7 @@ class RepeatSessionTest {
             })
             assertEquals(3,r.session.confirmed)
             assertEquals(75,r.times(1).size)
-            assertEquals(150,r.times(2).size)
+            assertEquals(75,r.times(2).size)
             assertEquals(if (accidental) List(24){49400L+it*40} else emptyList<Long>(),r.times(4))
             assertEquals("Session ended",r.session.reason)
             assertEquals(if (accidental) "Session included emergency stop" else "Session ended",r.session.log.headline())
@@ -493,12 +492,12 @@ class RepeatSessionTest {
                 r.session.log.decodedFrames=(r.now/120).toInt()
                 r.session.log.record(r.now,7060,7080,it)
             })
-            assertEquals(300,r.times(2).size)
-            assertEquals(250,r.times(2).count { it>second })
+            assertEquals(150,r.times(2).size)
+            assertEquals(125,r.times(2).count { it>second })
             assertEquals(2,r.session.confirmed)
             assertEquals(0,r.session.terminalStopSends)
             val report=r.session.log.summary(718)
-            for (v in listOf("5 landing requests","Last retry +38.04 s","Land 250 total","Lift 91",
+            for (v in listOf("5 landing requests","Last retry +38.04 s","Land 125 total","Lift 91",
                 "Last lift to Land  5.36 s","Emergency stop +44.32 s","new video frames",
                 "Stopped after Land  1","After emergency  1","Mismatches  0")) assertTrue(report,v in report)
             if (blink) {
@@ -750,18 +749,18 @@ class RepeatSessionTest {
         }
     }
 
-    @Test fun sustainedCrossAllowsOnlyOneExtraBurstWithinTheOriginalDeadline() {
+    @Test fun sustainedCrossNeverRepeatsAndLeavesTheTimedDeadlineUnchanged() {
         for (release in listOf(5240L,8000L,Long.MAX_VALUE)) {
             val r=Rig()
             r.play(pad={ t -> if (t in 4160L until release) Pad(crossAt=4160,crossHeld=true) else r.first(t) })
             assertEquals(25,r.times(1).size)
-            assertEquals(List(25){4160L+it*40} + List(25){5200L+it*40},r.times(2))
+            assertEquals(List(25){4160L+it*40},r.times(2))
             assertTrue(r.frames.single{it.first==5160L}.second.contentEquals(Wire.frame(Channels())))
-            assertEquals(LandStep.SECOND,r.states[5200L]!!.landStep)
+            assertEquals(Phase.VERIFY,r.states[5200L]!!.phase)
             assertEquals(Phase.VERIFY,r.states[6200L]!!.phase)
             assertEquals(2960L,r.states[6200L]!!.remainingMs)
             assertEquals("Motor stop unconfirmed",r.session.reason)
-            assertTrue("Land bursts  2" in r.session.log.summary(0))
+            assertTrue("Land bursts  1" in r.session.log.summary(0))
             r.stopOnlyFrom(9160L)
         }
     }
@@ -791,7 +790,7 @@ class RepeatSessionTest {
         }
     }
 
-    @Test fun stopOrVideoLossOverridesEitherBurstAndTheSeparator() {
+    @Test fun stopOrVideoLossOverridesLandingAndNeutralCheck() {
         for (at in listOf(5000L,5160L,5200L,5560L)) for (cut in listOf(true,false)) {
             val r=Rig()
             r.play(pad={t-> if(t>=4160L) Pad(crossAt=4160,crossHeld=true) else r.first(t)},
@@ -802,11 +801,11 @@ class RepeatSessionTest {
         }
     }
 
-    @Test fun extraBurstStillRequiresConfirmationAndDoesNotCarryOverToTheNextRun() {
+    @Test fun singlePressStillRequiresConfirmationAndDoesNotCarryOverToTheNextRun() {
         val r=Rig()
         r.play(pad={t -> if (t in 4160L..5400L) Pad(crossAt=4160,crossHeld=true) else r.twice(t) },tick={out->
             when (now) {
-                5160L, 5640L -> assertFalse(session.respond(out))
+                5160L, 5640L -> assertEquals(Phase.VERIFY,out.phase)
                 6440L, 15640L -> {
                     assertEquals(Phase.VERIFY,out.phase)
                     assertTrue(session.respond(out))
@@ -816,12 +815,12 @@ class RepeatSessionTest {
         })
         assertEquals(2,r.session.confirmed)
         assertEquals(50,r.times(1).size)
-        assertEquals(75,r.times(2).size)
+        assertEquals(50,r.times(2).size)
         assertTrue(r.times(4).isEmpty())
         assertTrue(r.frames.filter { it.first in 6200L until 8200L }
             .all { it.second.contentEquals(Wire.frame(Channels())) })
         val lines=r.session.log.summary(0).lines().filter { it.startsWith("Run ") }
-        assertTrue("2 bursts" in lines[0])
+        assertFalse("2 bursts" in lines[0])
         assertFalse("2 bursts" in lines[1])
     }
 
@@ -910,21 +909,21 @@ class RepeatSessionTest {
             r.loopback { send ->
                 r.hello = { fail("No camera handshake during direction check") }
                 r.play(pad={ t -> when(t) {
-                    in 6520L..6680L -> Pad(leftX=.9f) // No L1
-                    in 7000L..7400L -> Pad(leftX=-1f,leftY=-.5f)
+                    in 6520L..6680L -> Pad(leftX=.9f) // Wrong stick never activates the gate
+                    in 7000L..7400L -> Pad(rightX=-1f,rightY=-1f)
                     in 7760L..8000L -> Pad(rightX=.7f) // Before light check
                     in 8320L..9000L -> Pad(triangleAt=8320)
                     in 9200L..9400L -> Pad(rightX=.7f)
                     in 9600L..10320L -> Pad(triangleAt=9600)
                     11600L -> Pad(crossAt=t)
                     else -> r.first(t)
-                }},hold={ t -> if (t in 6840L..7400L) 6840L else -1L },tick={ out -> when(now) {
+                }},tick={ out -> when(now) {
                     3560L -> assertTrue(session.requestStop(StopOrigin.CIRCLE))
                     4800L -> {
                         assertFalse(session.respond(out,PilotChoice.DIRECTION))
                         assertTrue(session.respond(out))
                     }
-                    5680L -> assertFalse(session.respond(out,PilotChoice.DIRECTION))
+                    5680L -> assertFalse(session.respond(out,PilotChoice.RECONNECT))
                     6400L -> {
                         previous = out
                         assertTrue(session.respond(out,PilotChoice.DIRECTION))
@@ -945,7 +944,7 @@ class RepeatSessionTest {
                     8120L -> {
                         assertTrue(out.directionChecked)
                         assertEquals(Phase.RECHECK_LINK,out.phase)
-                        assertFalse(session.respond(out,PilotChoice.DIRECTION))
+                        assertTrue(out.canTryRecovery)
                         assertTrue(session.respond(out,PilotChoice.NO_RAPID_BLINK))
                     }
                     9040L -> assertEquals(Phase.STANDBY,out.phase)
@@ -957,10 +956,10 @@ class RepeatSessionTest {
             assertEquals(25,r.times(2).size)
             val motion = r.frames.filter { (_,p) -> (6..9).any { p[it]!=128.toByte() } }
             assertEquals(List(11){7000L+it*40},motion.map { it.first })
-            motion.forEach { assertArrayEquals(Wire.frame(Channels(a=116,c=134)),it.second) }
+            motion.forEach { assertArrayEquals(Wire.frame(Channels(a=86,c=140)),it.second) }
             assertEquals(2,r.session.confirmed)
             val log=r.session.log.summary(131)
-            for (value in listOf("Direction packets  11","Still checks  1","after movement  1","Lift 0","Mismatches  0"))
+            for (value in listOf("Direction packets  11","Still checks  1","Right stick span  0.40 s","A 86–86","C 140–140","after movement  1","Lift 0","Mismatches  0"))
                 assertTrue(log,value in log)
         }
     }
@@ -968,8 +967,7 @@ class RepeatSessionTest {
     @Test fun directionStopPriorityLossOfVideoTimeoutAndNoMovementExit() {
         for (fault in listOf("cancel","video","circle","timeout","idle","end","route")) {
             val r = Rig(TriggerSession(Tuning()))
-            r.play(pad={ t -> if (t in 6880L..7280L) Pad(leftX=-1f) else r.first(t) },
-                hold={ t -> if (fault !in listOf("idle","end") && t in 6800L..7280L) 6800L else -1L },
+            r.play(pad={ t -> if (fault !in listOf("idle","end") && t in 6880L..7280L) Pad(rightX=-1f) else r.first(t) },
                 video={ it>=200 && (fault!="video" || it<7000) },
                 route={ fault!="route" || it<7000 },tick={ out -> when(now) {
                     3560L -> assertTrue(session.requestStop(StopOrigin.CIRCLE))
@@ -996,5 +994,143 @@ class RepeatSessionTest {
                 it.second[10].toInt()==4 || it.second.contentEquals(Wire.frame(Channels()))
             })
         }
+    }
+
+    @Test fun twoRunReportThenFreshRightStickAndOptionalReconnectWithNoUnwantedLaunch() {
+        // Use the reported launch-relative Cross, retry, check, stop and movement
+        // times. The inter-run delay, middle retry and actual stick angles are synthetic.
+        val first = 2200L
+        val second = 31200L
+        val cross = listOf(first+14480,first+20000,second+10560,second+14000,second+17720)
+        val circle = second+23920
+        val lastStop = circle+23*40
+        val move = lastStop+19640
+        val r = Rig(TriggerSession(Tuning()))
+        var oldChoice: TriggerOutput? = null
+        val requests = mutableListOf<Long>()
+        r.loopback { send ->
+            val hello = r.hello
+            r.hello = {
+                requests.add(r.now)
+                assertArrayEquals(Wire.hello(),it)
+                hello(it)
+            }
+            r.play(pad={ t ->
+                val down = cross.lastOrNull { t in it..it+1800 }
+                val launch = if (t<second-920) first else second
+                when {
+                    down!=null -> Pad(crossAt=down,crossHeld=true)
+                    t in launch-920 until launch-720 -> Pad(rightX=.75f)
+                    t in launch-600..launch+240 -> Pad(triangleAt=launch-600)
+                    t in first+8400..first+13000 || t in second+4880..second+7800 -> Pad(r2=.8f)
+                    t in move until move+360 -> Pad(rightX=1f,rightY=.5f)
+                    t in move+2400..move+3120 -> Pad(triangleAt=move+2400)
+                    else -> Pad()
+                }
+            },tick={ out -> when(now) {
+                first+26760-40 -> assertTrue(session.respond(out))
+                circle-40 -> assertTrue(session.requestStop(StopOrigin.CIRCLE))
+                second+31760-40 -> assertTrue(session.respond(out))
+                move-440 -> assertTrue(session.respond(out,PilotChoice.DIRECTION))
+                move+680 -> {
+                    assertEquals(Phase.VERIFY_DIRECTION,out.phase)
+                    assertTrue(session.respond(out))
+                }
+                move+800 -> {
+                    assertTrue(out.directionChecked && out.canTryRecovery)
+                    oldChoice = out
+                    assertTrue(session.respond(out,PilotChoice.RECONNECT))
+                }
+                move+1960 -> {
+                    assertEquals(Phase.RECHECK_LINK,out.phase)
+                    assertFalse(out.directionChecked || out.canTryRecovery)
+                    assertFalse(session.respond(oldChoice!!,PilotChoice.NO_RAPID_BLINK))
+                    assertFalse(session.respond(out,PilotChoice.RECONNECT))
+                }
+                move+3400 -> assertTrue(session.respond(out,PilotChoice.RAPID_BLINK))
+            }},send=send)
+        }
+        assertEquals(List(3){move+840},requests)
+        assertEquals(listOf(first,second),r.times(1).chunked(25).map { it.first() })
+        assertEquals(cross.flatMap { at -> List(25) { at+40*it } },r.times(2))
+        assertEquals(List(24){circle+it*40},r.times(4))
+        assertEquals(0,r.session.terminalStopSends)
+        for ((at,frame) in r.frames.filter { it.first>lastStop }) {
+            val ch = if (at in move until move+360) Channels(a=170,c=122) else Channels()
+            assertArrayEquals("post-stop frame at $at",Wire.frame(ch),frame)
+        }
+        val log = r.session.log.summary(1044)
+        for (field in listOf("Last stop to movement  19.64 s","Direction packets  9","Mismatches  0",
+            "Last lift to Land  1.48 s","Last lift to Land  2.76 s","Packets sent  3","After emergency  1"))
+            assertTrue(log,field in log)
+    }
+
+    @Test fun rightStickIsAvailableBeforeTheStartupHandshakeDelayExpires() {
+        val r = Rig(TriggerSession(Tuning()))
+        r.play(pad={ t -> if (t in 5560L..5960L) Pad(rightX=-1f) else r.first(t) },
+            tick={ out -> when(now) {
+                3560L -> assertTrue(session.requestStop(StopOrigin.CIRCLE))
+                4800L -> assertTrue(session.respond(out))
+                4920L -> {
+                    assertTrue(out.reconnectWaitMs>0)
+                    assertTrue(session.respond(out,PilotChoice.DIRECTION))
+                }
+                6080L -> assertTrue(session.respond(out))
+                6160L -> {
+                    assertTrue(out.directionChecked && out.reconnectWaitMs>0)
+                    assertFalse(session.respond(out,PilotChoice.RECONNECT))
+                    assertTrue(session.respond(out,PilotChoice.RAPID_BLINK))
+                }
+            }})
+        assertEquals(24,r.times(4).size)
+        assertEquals(25,r.times(1).size)
+        assertEquals(List(11){5560L+40*it},r.frames.filter { it.second[6]!=128.toByte() }.map { it.first })
+    }
+
+    @Test fun aShortGestureCanBeRetriedOnlyAfterAnotherMotorCheckAndExplicitSelection() {
+        val r = Rig(TriggerSession(Tuning()))
+        var check: TriggerOutput? = null
+        var previous: TriggerOutput? = null
+        r.loopback { send ->
+            r.hello = { fail("Right stick sends no handshake") }
+            r.play(pad={ t -> when (t) {
+                5480L -> Pad(rightX=.25f)
+                in 5800L..5960L, in 6200L..6320L -> Pad(rightX=-1f) // no new selection yet
+                in 6760L..7160L -> Pad(rightX=1f)
+                else -> r.first(t)
+            }},tick={ out -> when(now) {
+                3560L -> assertTrue(session.requestStop(StopOrigin.CIRCLE))
+                4800L -> assertTrue(session.respond(out))
+                5200L -> assertTrue(session.respond(out,PilotChoice.DIRECTION))
+                5640L -> {
+                    check = out
+                    assertEquals(Phase.VERIFY_DIRECTION,out.phase)
+                    assertFalse(session.respond(out,PilotChoice.DIRECTION))
+                    assertTrue(session.respond(out))
+                }
+                6440L -> {
+                    previous = out
+                    assertEquals(1,out.directionAttempt)
+                    assertTrue(session.respond(out,PilotChoice.DIRECTION))
+                }
+                7280L -> {
+                    assertEquals(2,out.directionAttempt)
+                    assertFalse(session.respond(check!!))
+                    assertTrue(session.respond(out))
+                }
+                7440L -> {
+                    assertFalse(session.respond(previous!!,PilotChoice.RECONNECT))
+                    assertFalse(session.respond(previous!!,PilotChoice.NO_RAPID_BLINK))
+                    assertTrue(session.respond(out))
+                }
+            }},send=send)
+        }
+        assertEquals(24,r.times(4).size)
+        assertEquals(25,r.times(1).size)
+        val moves = r.frames.filter { it.second[6]!=128.toByte() }
+        assertEquals(listOf(5480L)+List(11){6760L+40*it},moves.map { it.first })
+        val report = r.session.log.summary(52)
+        for (value in listOf("Direction packets  12","Still checks  2","A 170–170","Mismatches  0"))
+            assertTrue(report,value in report)
     }
 }

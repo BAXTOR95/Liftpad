@@ -9,25 +9,11 @@ import java.nio.ByteOrder
 
 /** Optional offline regression suite. No capture files are packaged with the project. */
 class CaptureTest {
-    private fun inspect(file: File, expected: Int, bad: Int, ordinary: Int,
-                        onPacket: (Long) -> Unit = {}): List<ByteArray> {
-        val localReport = file.inputStream().use(ControlRecording::inspect)
-        assertTrue(localReport, "${expected-bad} valid controls   ·   $bad skipped" in localReport)
-        assertTrue("No new action bytes found" in localReport)
-        if (expected == 1370) {
-            for (item in listOf("01   Takeoff   ×267","02   Land   ×241","04   Emergency stop   ×24"))
-                assertTrue(localReport,item in localReport)
-        }
-        val controls = mutableListOf<ByteArray>()
+    private fun outgoing(file: File, read: (Long, Int, ByteArray) -> Unit) {
         val src = ByteBuffer.wrap(file.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
         require(src.int == 0xa1b2c3d4.toInt())
         src.position(20)
         require(src.int == 101) // LINKTYPE_RAW
-        var hello = 0
-        var frames = 0
-        var mismatches = 0
-        var ordinaryValid = 0
-        var last = -1L
         while (src.hasRemaining()) {
             val time = src.int.toLong() * 1_000_000 + src.int
             val length = src.int
@@ -42,13 +28,33 @@ class CaptureTest {
             val h = (u(0) and 15) * 4
             if (h < 20 || h + 8 > length || port(h+2) != Wire.DEST) continue
             val p = packet.copyOfRange(h+8, length)
+            read(time,port(h),p)
+        }
+    }
+
+    private fun inspect(file: File, expected: Int, bad: Int, ordinary: Int,
+                        onPacket: (Long) -> Unit = {}): List<ByteArray> {
+        val localReport = file.inputStream().use(ControlRecording::inspect)
+        assertTrue(localReport, "${expected-bad} valid controls   ·   $bad skipped" in localReport)
+        assertTrue("No new action bytes found" in localReport)
+        if (expected == 1370) {
+            for (item in listOf("01   Takeoff   ×267","02   Land   ×241","04   Emergency stop   ×24"))
+                assertTrue(localReport,item in localReport)
+        }
+        val controls = mutableListOf<ByteArray>()
+        var hello = 0
+        var frames = 0
+        var mismatches = 0
+        var ordinaryValid = 0
+        var last = -1L
+        outgoing(file) { time,source,p ->
             onPacket(time)
-            if (port(h) == Wire.HELLO_PORT) {
+            if (source == Wire.HELLO_PORT) {
                 hello++
                 assertArrayEquals(Wire.hello(), p)
-                continue
+                return@outgoing
             }
-            assertEquals(Wire.DATA_PORT, port(h))
+            assertEquals(Wire.DATA_PORT, source)
             assertEquals(14,p.size)
             frames++
             controls.add(p)
@@ -56,7 +62,7 @@ class CaptureTest {
             last = time
             if (!Wire.valid(p)) {
                 mismatches++
-                continue
+                return@outgoing
             }
             if (p[10].toInt() == 0) {
                 val data = (6..9).map { p[it].toInt() and 255 }
@@ -102,8 +108,8 @@ class CaptureTest {
             single++
         }
         assertEquals(532,single)
-        // A pair of consecutive landing bursts in the stock capture at 21.346 s.
-        // No inference about the number of taps or the response of the motors.
+        // Reproduce the pair only with two separate Cross presses. The stock
+        // capture cannot tell us how many times the pilot tapped the UI.
         val cycle = TriggerCycle(Tuning())
         fun step(at:Long,pad:Pad) = cycle.next(at,Sample(pad,at)).packet()
         step(0,Pad())
@@ -112,7 +118,11 @@ class CaptureTest {
         step(1680,Pad())
         step(2000,Pad())
         for (i in 0 until 51) {
-            val actual=step(2600L+i*Wire.PERIOD_MS,Pad(crossAt=2600,crossHeld=true))
+            val actual=step(2600L+i*Wire.PERIOD_MS,when(i) {
+                0 -> Pad(crossAt=2600)
+                26 -> Pad(crossAt=3640)
+                else -> Pad()
+            })
             assertArrayEquals("landing packet $i",controls[528+i],actual)
         }
         assertArrayEquals(controls[579],step(4640,Pad()))
@@ -143,5 +153,90 @@ class CaptureTest {
             "25 centered, 11 A+C frames, centered","No isolated axis","08   Possible roll   ×30",
             "10   Possible headless   ×233","80   Possible calibration   ×173","04   Emergency stop   ×74"))
             assertTrue(report,item in report)
+    }
+
+    private fun dualCameraControls(): List<Pair<Long,ByteArray>> {
+        val path = System.getenv("LIFTPAD_DUAL_CAMERA_CAPTURE")
+        assumeTrue(path != null)
+        val file = File(requireNotNull(path))
+        assumeTrue(file.isFile)
+        val controls = mutableListOf<Pair<Long,ByteArray>>()
+        outgoing(file) { at,port,frame ->
+            if (port == Wire.DATA_PORT && frame.size == 14) controls.add(at to frame)
+        }
+        return controls
+    }
+
+    @Test fun eachIsolatedStockLandingAndSurroundingNeutralFramesMatchWithTapOrHold() {
+        val controls = dualCameraControls()
+        val neutral = Wire.frame(Channels())
+        val sizes = mutableListOf<Int>()
+        for (i in 50 until controls.size-50) {
+            if (controls[i].second[10].toInt() != 2) continue
+            if (!(i-50 until i).all { controls[it].second.contentEquals(neutral) }) continue
+            var end = i
+            while (end < controls.size && controls[end].second[10].toInt()==2) end++
+            if (end+50 > controls.size || !(end until end+50).all { controls[it].second.contentEquals(neutral) }) continue
+            sizes.add(end-i)
+            // Touch timestamps are not present in a PCAP. Try all possible phases
+            // of a press within one tick. A hidden second burst fails every phase.
+            for (held in listOf(false,true)) {
+                val matches = (0L until Wire.PERIOD_MS).any { lead ->
+                    val cycle = TriggerCycle(Tuning())
+                    fun step(at: Long,pad: Pad) = cycle.next(at,Sample(pad,at)).packet()
+                    step(0,Pad())
+                    step(40,Pad(triangleAt=40))
+                    step(640,Pad(triangleAt=40))
+                    step(1680,Pad())
+                    (i-50 until end+50).all { j ->
+                        val now = 4000L+(controls[j].first-controls[i].first)/1000
+                        val pad = if (j>=i) Pad(crossAt=4000L-lead,crossHeld=held) else Pad()
+                        controls[j].second.contentEquals(step(now,pad))
+                    }
+                }
+                assertTrue("No matching landing at frame $i, held=$held",matches)
+            }
+        }
+        assertEquals(listOf(24,25,24),sizes)
+    }
+
+    @Test fun bothRecordedGestureTimingsFitTheRightStickGateWithLimitedVerticalTravel() {
+        val controls = dualCameraControls()
+        val neutral = Wire.frame(Channels())
+        val ends = controls.indices.filter { i ->
+            i+1 < controls.size && controls[i].second[10].toInt()==4 && controls[i+1].second[10].toInt()!=4
+        }
+        assertEquals(3,ends.size)
+        for ((index,stop) in ends.takeLast(2).withIndex()) {
+            val lead = listOf(64,25)[index]
+            val count = listOf(22,11)[index]
+            val gate = DirectionCheck(0)
+            val start = stop+1+lead
+            for (j in stop+1..start+count) {
+                val (us,p) = controls[j]
+                val at = (us-controls[stop].first)/1000
+                if (j !in start until start+count) {
+                    assertArrayEquals(neutral,p)
+                    val result = gate.next(at,Sample(Pad(),at))
+                    assertEquals(if (j<start) Phase.WAIT_DIRECTION else Phase.VERIFY_DIRECTION,result.phase)
+                    assertArrayEquals(neutral,result.packet())
+                    continue
+                }
+                // Reconstruct normalized stick positions from the two observed fields.
+                // These test inputs cannot identify the pilot's thumb or the throttle.
+                val x = (p[6].toInt() and 255)-128
+                val y = (p[8].toInt() and 255)-128
+                val sample = Sample(Pad(rightX=x/42f,rightY=-y/127f),at)
+                val out = gate.next(at,sample)
+                assertEquals(Phase.DIRECTION,out.phase)
+                assertEquals(out.channels,gate.recheck(at,sample))
+                val frame = out.packet()
+                assertTrue(Wire.valid(frame))
+                for (k in listOf(7,9,10)) assertEquals(p[k],frame[k])
+                assertEquals(if (kotlin.math.abs(x)<5) 128 else x+128,out.channels.a)
+                assertTrue(out.channels.c in 116..140)
+                if (kotlin.math.abs(y)>=13) assertTrue((out.channels.c-128)*y>0)
+            }
+        }
     }
 }

@@ -87,7 +87,7 @@ object Wire {
     }
 }
 
-data class Sample(val raw: Pad = Pad(), val lastEvent: Long = -1, val downAt: Long = -1)
+data class Sample(val raw: Pad = Pad(), val lastEvent: Long = -1, val downAt: Long = -1, val conflictAt: Long = -1)
 
 /** A press starts from center. Timeout, stale input or loss of focus latches back
  * to neutral until a new press. All times use Android's uptime clock. */

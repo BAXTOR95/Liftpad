@@ -61,7 +61,9 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
 
     // A stop can happen between runs, when the round number does not change.
     private fun TriggerOutput.matches(other: TriggerOutput) =
-        phase == other.phase && round == other.round && landAttempt == other.landAttempt && stopId == other.stopId
+        phase == other.phase && round == other.round && landAttempt == other.landAttempt &&
+            stopId == other.stopId && directionChecked == other.directionChecked &&
+            directionAttempt == other.directionAttempt
 
     // The two motor observations require all four to be still. Neither requests motion.
     // A blink report only applies after a separate emergency motor check.
@@ -74,10 +76,9 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
             PilotChoice.NEVER_SPUN -> shown.round > confirmed &&
                 (shown.phase == Phase.VERIFY || shown.phase == Phase.CHECK_STOP)
             PilotChoice.RAPID_BLINK, PilotChoice.NO_RAPID_BLINK -> shown.phase.linkChoice
-            PilotChoice.DIRECTION -> !timed && current.phase == Phase.CHECK_LINK &&
-                shown.reconnectWaitMs == 0L && current.reconnectWaitMs == 0L &&
+            PilotChoice.DIRECTION -> !timed && current.canTryRecovery &&
                 current.remainingMs > DirectionCheck.MIN_TIME_LEFT
-            PilotChoice.RECONNECT -> !timed && current.phase == Phase.CHECK_LINK &&
+            PilotChoice.RECONNECT -> !timed && current.canTryRecovery &&
                 shown.reconnectWaitMs == 0L && current.reconnectWaitMs == 0L && current.remainingMs > CENTER_MS
         }
         return allowed && reply.compareAndSet(null, Reply(shown,choice))
@@ -108,6 +109,7 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
         var reconnectAllowedAt = Long.MAX_VALUE
         var direction: DirectionCheck? = null
         var directionChecked = false
+        var directionAttempt = 0
         var reconnectedAt = -1L
         var cycle = TriggerCycle(tuning,mode)
         val stick = StickCheck()
@@ -158,6 +160,7 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                     reconnectAllowedAt = Long.MAX_VALUE
                     direction = null
                     directionChecked = false
+                    directionAttempt = 0
                     reconnectedAt = -1L
                     stopRemaining = STOP_PACKETS
                     stopId++
@@ -169,7 +172,7 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                 if (stopOrigin == null && !active && confirmed > 0 && response != null && !stopPending) {
                     when (response.choice) {
                         PilotChoice.CHECK_OR_END -> if (response.shown.phase == Phase.VERIFY_DIRECTION) {
-                            if (direction?.verifying == true && controls.raw.centered() && controls.downAt < 0) {
+                            if (direction?.verifying == true && controls.raw.centered()) {
                                 if (!routeOk()) { reason = "Wi-Fi changed"; break }
                                 direction = null
                                 directionChecked = true
@@ -187,9 +190,12 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                             break
                         }
                         PilotChoice.DIRECTION -> if (checkingLink && !timed && reconnectedAt < 0 &&
-                            now >= reconnectAllowedAt && now + DirectionCheck.MIN_TIME_LEFT < idleDeadline &&
-                            controls.raw.centered() && controls.downAt < 0) {
+                            now + DirectionCheck.MIN_TIME_LEFT < idleDeadline &&
+                            controls.raw.centered()) {
+                            directionAttempt++
+                            directionChecked = false
                             direction = DirectionCheck(now)
+                            idleDeadline = now + IDLE_MS
                             stick.reset()
                         }
                         PilotChoice.RECONNECT -> if (checkingLink && !timed && reconnectedAt < 0 &&
@@ -209,6 +215,8 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                             }
                             if (stopPending) continue
                             if (reconnectedAt < 0) { reason = "Reconnect interrupted"; break }
+                            // Invalidate the pre-handshake light check, including late taps.
+                            directionChecked = false
                             stableAt = reconnectedAt
                             warmPackets = 0
                         }
@@ -236,7 +244,8 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                         progress=(STOP_PACKETS-stopRemaining+1)/STOP_PACKETS.toFloat(),stopOrigin=stopOrigin)
                     stopOrigin != null -> TriggerOutput(Phase.CHECK_STOP,stopOrigin=stopOrigin)
                     direction != null -> direction.next(now,controls)
-                    checkingLink && directionChecked -> TriggerOutput(Phase.RECHECK_LINK,directionChecked=true)
+                    checkingLink && directionChecked -> TriggerOutput(Phase.RECHECK_LINK,directionChecked=true,
+                        reconnectWaitMs=(reconnectAllowedAt-now).coerceAtLeast(0))
                     checkingLink && reconnectedAt < 0 -> TriggerOutput(Phase.CHECK_LINK,
                         reconnectWaitMs = (reconnectAllowedAt - now).coerceAtLeast(0))
                     checkingLink && (stable < CENTER_MS || warmPackets < CENTER_PACKETS) ->
@@ -322,7 +331,7 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                         output = TriggerOutput(Phase.VERIFY_DIRECTION,remainingMs=idleDeadline-now)
                     } else {
                         if (latest.phase != Phase.DIRECTION) {
-                            log.noteDirection(beforeSend)
+                            log.noteDirection()
                             idleDeadline = beforeSend + IDLE_MS
                         }
                         output = output.copy(channels=channels,remainingMs=idleDeadline-beforeSend)
@@ -351,7 +360,8 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                     elapsedFrom = now
                     log.noteLandingRequest(output.landAttempt,output.landCause)
                 }
-                latest = output.copy(round = round, stopId = stopId, elapsedMs = if (active) now-elapsedFrom else 0L)
+                latest = output.copy(round = round, stopId = stopId, directionAttempt = directionAttempt,
+                    elapsedMs = if (active) now-elapsedFrom else 0L)
                 sent++
                 next = maxOf(next + Wire.PERIOD_MS, clock()+15L)
                 next = minOf(next, if (active) activeDeadline else idleDeadline)

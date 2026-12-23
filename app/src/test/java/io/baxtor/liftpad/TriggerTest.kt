@@ -104,13 +104,13 @@ class TriggerTest {
         assertEquals(MotorCommand.STOP,c.next(5810,Sample(up,5810)).command)
     }
 
-    @Test fun holdingCrossRepeatsAtMostOnceAndNeverDelaysBackup() {
+    @Test fun holdingCrossNeverRepeatsOrDelaysBackup() {
         val c = started()
         c.next(1800,Sample(neutral,1800))
         val held=Sample(Pad(crossAt=2000,crossHeld=true),1800)
         val outputs=(0..145).map { c.next(2000L+it*40L,held) }
-        assertEquals(50,outputs.count { it.command==MotorCommand.LAND })
-        assertEquals(25,outputs.count { it.landStep==LandStep.SECOND && it.command==MotorCommand.LAND })
+        assertEquals(25,outputs.count { it.command==MotorCommand.LAND })
+        assertTrue(outputs.slice(25 until 125).all { it.phase==Phase.VERIFY && it.command==MotorCommand.NONE })
         assertEquals(125,outputs.indexOfFirst { it.phase==Phase.STOP })
         assertTrue(outputs.takeLast(6).all { it.command==MotorCommand.STOP })
     }

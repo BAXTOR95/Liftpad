@@ -139,13 +139,13 @@ class TriggerReplayTest {
                 run.log.record(now,7060,7080,it)
             })
             val report=run.log.summary(348)
-            val packets = "Takeoff 25    ·    Land 25 + 25    ·    Lift 0"
+            val packets = "Takeoff 25    ·    Land 25    ·    Lift 0"
             assertEquals(listOf(packets, "$packets    ·    Stop 24"),report.lines().filter { it.startsWith("Takeoff 25") })
             assertTrue(report,"Land to check  3.32 s" in report)
             assertTrue(report,"Run 2   ·   Unconfirmed   ·   Cross" in report)
             for (s in listOf("1 / 2","Cross +4.28 s","Checked +7.60 s","Land +3.24 s",
                 "Stop +7.24 s","Land to stop  4.00 s","Startup to stick  14.96 s",
-                "Neutral before launch  402","Controls  1063","Takeoff  50","Land  100",
+                "Neutral before launch  402","Controls  1063","Takeoff  50","Land  50",
                 "Stop  24","Longest gap  45 ms","Mismatches  0")) assertTrue(report,s in report)
             val launchCounts = listOf(first,second).map { start ->
                 frames.count { (t,p) -> t in start..start+1100 && p[10].toInt()==1 }
@@ -155,7 +155,7 @@ class TriggerReplayTest {
             assertArrayEquals(Wire.frame(Channels()),frames.single { it.first==late+1000 }.second)
             for (at in listOf(first+4280,second+3240)) {
                 val flags=frames.filter { it.first in at..at+2040 }.map { it.second[10].toInt() }
-                assertEquals(List(25){2}+0+List(25){2}+0,flags)
+                assertEquals(List(25){2}+List(27){0},flags)
             }
             assertEquals(second+7240,frames.first { it.second[10].toInt()==4 }.first)
             assertTrue(frames.takeLast(24).all { it.second[10].toInt()==4 })

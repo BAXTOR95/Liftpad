@@ -4,68 +4,65 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * A single, pilot-controlled bench observation after an emergency stop.
- * The two recorded movements varied A and C. Their physical effects are unknown.
- * Never replay a recording, infer a motor state or generate movement from a timer.
+ * One explicit right-stick gesture after the pilot has seen all four motors stop.
+ * Only the recovery screen can reach this class. Never synthesize a deflection.
  */
-internal class DirectionCheck(opened: Long) {
+internal class DirectionCheck(private val opened: Long) {
     companion object {
-        const val MIN_TIME_LEFT = 10_000L
-        const val LIMIT = 12
+        const val MIN_TIME_LEFT = 3000L
         const val MAX_FRAMES = 22
+        const val A_LIMIT = 42
+        // C may be throttle on this firmware. Do not send full throttle to test a theory.
+        const val C_LIMIT = 12
+        private const val FRESH_MS = 160L
     }
 
-    private var held = -1L
-    private var lastPress = opened
+    private var centeredAt = -1L
     private var first = -1L
     private var frames = 0
     val started get() = frames > 0
     var verifying = false
         private set
 
-    private fun heldAt(now: Long, s: Sample): Boolean {
+    private fun valid(s: Sample): Boolean {
         val p = s.raw
-        return held >= 0 && s.downAt == held && now-held in 0L..1999L &&
-            p.copy(leftX=0f,leftY=0f).centered() && p.crossAt < held &&
-            p.leftX in -1f..1f && p.leftY in -1f..1f &&
-            (first < 0 || now-first < MAX_FRAMES*Wire.PERIOD_MS)
+        return p.copy(rightX=0f,rightY=0f).centered() &&
+            p.rightX in -1f..1f && p.rightY in -1f..1f
     }
 
-    // Re-read after the network check. A release, change of direction or stale
-    // sample during that check must never send the earlier deflection.
+    private fun movement(now: Long, s: Sample): Channels? {
+        if (verifying || centeredAt < 0 || !valid(s) || s.lastEvent <= centeredAt ||
+            maxOf(s.raw.crossAt,s.conflictAt) > centeredAt ||
+            now-s.lastEvent !in 0L..FRESH_MS || (started && now-first >= MAX_FRAMES*Wire.PERIOD_MS))
+            return null
+        val p = s.raw
+        val magnitude = maxOf(abs(p.rightX),abs(p.rightY))
+        if (magnitude < (if (started) .10f else .20f)) return null
+        fun axis(v: Float, limit: Int) = if (abs(v) < .10f) 128 else 128 + (v*limit).roundToInt()
+        return Channels(a=axis(p.rightX,A_LIMIT),c=axis(-p.rightY,C_LIMIT))
+    }
+
+    // A release or conflicting input during the route check wins over the old sample.
     fun recheck(now: Long, s: Sample): Channels? {
-        fun axis(v: Float) = 128 + if (abs(v) <= .2f) 0 else (v*LIMIT).roundToInt()
-        if (!verifying && heldAt(now,s) && s.lastEvent > held && now-s.lastEvent in 0L..399L) {
-            val channels = Channels(a=axis(s.raw.leftX),c=axis(-s.raw.leftY))
-            if (channels != Channels()) return channels
-        }
-        verifying = true
-        return null
+        if (!started) return null
+        val current = movement(now,s)
+        if (current == null) verifying = true
+        return current
     }
 
     fun next(now: Long, s: Sample): TriggerOutput {
-        fun neutral(): TriggerOutput {
-            held = -1
-            if (frames > 0) verifying = true
-            return TriggerOutput(if (verifying) Phase.VERIFY_DIRECTION else Phase.WAIT_DIRECTION)
+        if (!started) {
+            if (!valid(s)) centeredAt = -1L
+            else if (s.raw.centered()) centeredAt = maxOf(now,opened)
         }
-        if (verifying) return neutral()
-        val p = s.raw
-        if (s.downAt > lastPress) {
-            lastPress = s.downAt
-            // The sender must see L1 at center before a later deflection.
-            if (frames > 0 || now-s.downAt !in 0L..150L || !p.centered()) return neutral()
-            held = s.downAt
+        val channels = if (frames < MAX_FRAMES) movement(now,s) else null
+        if (channels == null) {
+            if (started) verifying = true
+            if (verifying) return TriggerOutput(Phase.VERIFY_DIRECTION)
+            return TriggerOutput(Phase.WAIT_DIRECTION,directionReady=centeredAt >= 0)
         }
-        if (!heldAt(now,s) || frames >= MAX_FRAMES) return neutral()
-        if (maxOf(abs(p.leftX),abs(p.leftY)) <= .2f) {
-            if (frames > 0) return neutral()
-            return TriggerOutput(Phase.WAIT_DIRECTION,directionReady=true)
-        }
-        if (s.lastEvent <= held || now-s.lastEvent !in 0L..399L) return neutral()
-        val channels = recheck(now,s) ?: return neutral()
-        if (first < 0) first = now
+        if (!started) first = now
         frames++
-        return TriggerOutput(Phase.DIRECTION, channels=channels)
+        return TriggerOutput(Phase.DIRECTION,channels=channels)
     }
 }
