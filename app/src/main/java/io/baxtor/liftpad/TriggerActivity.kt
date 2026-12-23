@@ -3,6 +3,8 @@ package io.baxtor.liftpad
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
+import android.provider.Settings
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.hardware.input.InputManager
@@ -36,6 +38,9 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
     private lateinit var cross: TextView
     private lateinit var circle: TextView
     private var circleUntil = 0L
+    private val circleDevices = mutableSetOf<Int>()
+    private var wifiIssue: DroneWifi.Missing? = null
+    private lateinit var wifiSettings: Button
     private lateinit var control: LinearLayout
     private lateinit var detail: TextView
     private lateinit var connected: TextView
@@ -122,10 +127,23 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         state.addView(progress,fill(16)); state.gap(4)
         state.addView(detail,fill())
         stationary = button("All four motors stopped",mint) {
-            if (stationary.isEnabled && result.phase == Phase.VERIFY && sample.raw.centered() && !cancelling && hasWindowFocus())
+            if (stationary.isEnabled && (result.phase == Phase.VERIFY || result.phase == Phase.CHECK_STOP) &&
+                sample.raw.centered() && circleDevices.isEmpty() && !cancelling && hasWindowFocus())
                 link?.triggers?.respond(result)
         }
         state.addView(stationary,fill(50).apply { topMargin = dp(12) })
+        finishLink = button("End session",mint) {
+            if (result.phase == Phase.STANDBY && !cancelling) link?.triggers?.respond(result)
+        }
+        state.addView(finishLink,fill(50).apply { topMargin = dp(12) })
+        wifiSettings = button("Open Wi-Fi settings",mint) {
+            if (link == null && wifiIssue != null) {
+                runCatching { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }.onFailure {
+                    Toast.makeText(this,"Open Wi-Fi in Android settings.",Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        state.addView(wifiSettings,fill(50).apply { topMargin = dp(12) })
         body.addView(state,fill()); body.gap(12)
         control = card()
         connected = label("",14,muted,true)
@@ -172,7 +190,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         guide("Triangle",mint,"Hold for 0.6 s to request takeoff. Release to use the triggers.")
         guide("R2 / L2",blue,"Squeeze R2 to climb or L2 to descend. Release to center.")
         guide("Cross (X)",light,"Tap to land. Hold for a second burst. Press again at the motor check to retry.")
-        guide("Circle",red,"Emergency stop. Ends a live test or resets practice.")
+        guide("Circle",red,"Emergency stop in a motor test. Resets practice.")
         instructions.addView(label("Practice is offline. Motor tests default to manual landing and stop. Vertical input centers after 0.4 s without new axis input.",13,muted),fill())
         body.addView(instructions,fill())
         monitor = ImageView(this).apply {
@@ -198,14 +216,10 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
             }
         }
         start = button("Motor test…",amber) { confirmTest() }
-        cut = button("Stop motors    •    Circle",red) { abort("Stop button pressed") }
+        cut = button("Emergency stop    •    Circle",red) { emergency(StopOrigin.BUTTON) }
         actions.addView(back,dp(94),dp(52))
         actions.addView(start,flex(52).apply { marginStart = dp(10) })
         actions.addView(again,flex(52).apply { marginStart = dp(10) })
-        finishLink = button("End session",edge) {
-            if (result.phase == Phase.STANDBY && !cancelling) link?.triggers?.respond(result)
-        }
-        actions.addView(finishLink,flex(54).apply { marginEnd = dp(10) })
         actions.addView(cut,flex(54))
         root.addView(actions,fill())
         setContentView(root)
@@ -222,7 +236,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
     private fun confirmTest() {
         if (!canStart() || !hasWindowFocus()) return
         val choose = stack().apply { setPadding(dp(22),dp(12),dp(22),dp(8)) }
-        choose.addView(label("Triangle can start the motors. In manual mode there is no landing or stop timer. Press Cross to land. If motors keep spinning, press Circle immediately. Stop requests may fail.",15,amber),fill())
+        choose.addView(label("Triangle can start the motors. Manual mode has no landing or stop timer. Cross requests landing. If motors keep spinning, press Circle now. Stop requests may fail. In manual mode, check all motors after a stop.",15,amber),fill())
         choose.gap()
         choose.addView(label("Close RCFPVPro and PCAPdroid. Keep the remote off. Use a level bench and stay clear of the motors. Cancel with Circle if the light blinks rapidly or you’re unsure.",14),fill())
         fun check(s: String) = CheckBox(this).apply {
@@ -264,6 +278,8 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         report = ""
         cancelling = false
         cancelSource = null
+        circleDevices.clear()
+        wifiIssue = null
         val run = TriggerSession(tuning,mode)
         val current = BenchLink(this,tuning,false,run) { target, reason ->
             handler.post {
@@ -275,8 +291,11 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
                 sawCenter = false
                 result = TriggerOutput(Phase.WAITING)
                 report = (if (mode == CycleMode.TIMED) "Timed test" else "Manual test") + "   ·   " + run.log.summary(target.decoded)
+                circleDevices.clear()
+                wifiIssue = target.startupWifiIssue
                 headline = when {
-                    run.stopAttempted && run.stopSends == 0 -> "Stop send failed"
+                    wifiIssue != null -> "No drone Wi-Fi route"
+                    run.stopAttempted && run.terminalStopSends == 0 -> "Stop send failed"
                     run.requested && run.takeoffSends == 0 -> "Takeoff send uncertain"
                     run.stopAttempted -> "Emergency stop requested"
                     else -> run.log.headline()
@@ -285,7 +304,9 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
                     "Test interrupted", "Setup cancelled" -> cancelSource ?: reason
                     else -> reason.trimEnd('.')
                 }
-                summary = if (run.requested) {
+                summary = if (wifiIssue != null) {
+                    "${wifiIssue?.message} Rejoin the drone Wi-Fi and stay connected without internet. Check the network before starting a new test."
+                } else if (run.requested) {
                     "$ending. Keep clear and disconnect power. Liftpad can’t verify motor response."
                 } else "$ending. Liftpad can’t read the light. Disconnect power before another test."
                 scroll.scrollTo(0,0)
@@ -300,6 +321,17 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         scroll.scrollTo(0,0)
         render()
         current.start()
+    }
+
+    private fun emergency(origin: StopOrigin) {
+        val run = link?.triggers ?: return
+        if (cancelling) return
+        if (!run.requestStop(origin)) {
+            abort("${origin.label} pressed")
+            return
+        }
+        scroll.scrollTo(0,0)
+        render()
     }
 
     private fun abort(source: String? = null) {
@@ -332,7 +364,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
                 }
                 val next = current.triggers!!.latest
                 if (result.phase != next.phase && next.phase in listOf(
-                    Phase.CHECK_STICK, Phase.START, Phase.ACTIVE, Phase.LAND, Phase.VERIFY, Phase.STANDBY, Phase.STOP
+                    Phase.CHECK_STICK, Phase.START, Phase.ACTIVE, Phase.LAND, Phase.VERIFY, Phase.STANDBY, Phase.STOPPING, Phase.CHECK_STOP, Phase.STOP
                 )) scroll.scrollTo(0,0)
                 result = next
             } else if (hasWindowFocus() && !pending && summary == null) {
@@ -359,7 +391,11 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         }
         badge.background = box(if (live || end) 0xff42301e.toInt() else 0xff183a38.toInt())
         badge.setTextColor(color)
-        val phase = if (cancelling) Phase.STOP else result.phase
+        val phase = when {
+            cancelling -> Phase.STOP
+            run?.stopPending == true -> Phase.STOPPING
+            else -> result.phase
+        }
         val count = (result.remainingMs+999)/1000
         val pair = when (phase) {
             Phase.CAMERA -> "Waiting for video" to "Keep the controls released. Setup continues as soon as fresh camera frames arrive."
@@ -393,7 +429,14 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
                 else -> "Still spinning? Press Circle now. Cross can retry landing. Confirm only when all four motors have stopped."
             } else "Practice motor check" to "Release Cross and press it again to retry landing. Press Circle to reset practice."
             Phase.STANDBY -> "Between runs" to
-                "If blinking rapidly or unsure, end the session. For another run, move the right stick halfway and release. Wait for the Triangle prompt."
+                "Tap End session to finish. For another run, move the right stick halfway and release. If blinking rapidly or unsure, end the session."
+            Phase.STOPPING -> "Sending emergency stop" to
+                "Keep clear of the motors. The controls are locked."
+            Phase.CHECK_STOP -> "Check after emergency stop" to when {
+                !sample.raw.centered() || circleDevices.isNotEmpty() ->
+                    "Release all controls. If motors keep turning, press Circle again and disconnect power when safe."
+                else -> "Confirm only if all four motors have stopped. If any still turn, press Circle again and disconnect power when safe."
+            }
             Phase.STOP, Phase.DONE -> if (live) (if (session?.triggers?.stopAttempted == true || cancelling && session?.triggers?.requested == true) "Emergency stop" else "Ending test") to "Keep clear. Check the motors and disconnect power."
                 else "Practice complete" to "Release the controls to practice again."
         }
@@ -401,7 +444,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         hint.text = if (end) summary else pair.second
         title.setTextColor(when {
             end -> light
-            live && phase == Phase.STOP -> red
+            live && phase in listOf(Phase.STOP,Phase.STOPPING,Phase.CHECK_STOP) -> red
             phase == Phase.START -> blue
             phase == Phase.ACTIVE || phase == Phase.STANDBY -> mint
             else -> light
@@ -435,8 +478,10 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
             linkStatus.text = "$status   ·   ${run!!.sent} controls sent"
             linkStatus.setTextColor(if (fresh) mint else amber)
         }
-        stationary.visibility = if (live && phase == Phase.VERIFY) View.VISIBLE else View.GONE
-        stationary.isEnabled = fresh && sample.raw.centered() && phase == Phase.VERIFY
+        val checking = phase == Phase.VERIFY || phase == Phase.CHECK_STOP
+        stationary.visibility = if (live && checking) View.VISIBLE else View.GONE
+        stationary.isEnabled = fresh && checking && sample.raw.centered() && circleDevices.isEmpty()
+        wifiSettings.visibility = if (end && wifiIssue != null) View.VISIBLE else View.GONE
         stationary.alpha = if (stationary.isEnabled) 1f else .44f
         finishLink.visibility = if (live && phase == Phase.STANDBY) View.VISIBLE else View.GONE
         val delta = (if (tuning.swapVertical) result.channels.c else result.channels.b) - 128
@@ -449,6 +494,8 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
             end -> report
             phase == Phase.ACTIVE -> if (live) "Run ${result.round}   ·   $vertical" else "Practice   ·   $vertical"
             live && phase == Phase.CAMERA -> "Camera timeout in $count s"
+            live && phase == Phase.STOPPING -> "Movement locked   ·   Keep clear"
+            live && phase == Phase.CHECK_STOP -> "${result.stopOrigin?.label}   ·   Movement locked"
             live && phase == Phase.STANDBY -> "Run ${result.round} checked by you   ·   Idle limit $count s"
             phase == Phase.LAND || phase == Phase.VERIFY -> {
                 val source = if (live) "Run ${result.round}" else "Offline"
@@ -477,8 +524,8 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         }
         showKey(triangle,sample.raw.triangleAt >= 0,mint)
         showKey(cross,sample.raw.crossHeld,blue)
-        showKey(circle,SystemClock.uptimeMillis() < circleUntil,red)
-        progress.visibility = if (!end && phase in listOf(Phase.CAMERA,Phase.NEUTRAL,Phase.HOLD_TRIANGLE,Phase.START,Phase.LAND)) View.VISIBLE else View.GONE
+        showKey(circle,circleDevices.isNotEmpty() || SystemClock.uptimeMillis() < circleUntil,red)
+        progress.visibility = if (!end && phase in listOf(Phase.CAMERA,Phase.NEUTRAL,Phase.HOLD_TRIANGLE,Phase.START,Phase.LAND,Phase.STOPPING)) View.VISIBLE else View.GONE
         progress.progress = (result.progress*1000).toInt()
         instructions.visibility = if (live || end) View.GONE else View.VISIBLE
         val img = pic?.takeIf { fresh }
@@ -486,8 +533,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         monitor.setImageBitmap(img?.bitmap)
         cut.visibility = if (live) View.VISIBLE else View.GONE
         cut.text = when {
-            phase == Phase.STANDBY -> "Stop  ·  Circle"
-            run?.requested == true -> "Stop motors    •    Circle"
+            run?.requested == true -> "Emergency stop    •    Circle"
             else -> "Cancel setup    •    Circle"
         }
         back.visibility = if (live) View.GONE else View.VISIBLE
@@ -521,10 +567,12 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.isFromSource(InputDevice.SOURCE_GAMEPAD) || event.isFromSource(InputDevice.SOURCE_JOYSTICK)) {
             val down = event.action == KeyEvent.ACTION_DOWN
-            if (down && event.keyCode == KeyEvent.KEYCODE_BUTTON_B) {
+            if (event.keyCode == KeyEvent.KEYCODE_BUTTON_B) {
                 // Never restrict emergency stop to a particular input device.
-                if (link != null) abort("Circle pressed")
-                else if (hasWindowFocus() && summary == null && event.repeatCount == 0) {
+                if (link != null) {
+                    if (down && circleDevices.add(event.deviceId)) emergency(StopOrigin.CIRCLE)
+                    if (event.action == KeyEvent.ACTION_UP) circleDevices.remove(event.deviceId)
+                } else if (down && hasWindowFocus() && summary == null && event.repeatCount == 0) {
                     pending = false
                     circleUntil = SystemClock.uptimeMillis() + 450L
                     practice = TriggerCycle(tuning,CycleMode.PRACTICE)
@@ -591,5 +639,9 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
     override fun onInputDeviceChanged(deviceId: Int) { if (deviceId == id) reset() }
     override fun onInputDeviceAdded(deviceId: Int) = Unit
     @Deprecated("Cancel motor test before exiting")
-    override fun onBackPressed() { if (link != null) abort() else finish() }
+    override fun onBackPressed() {
+        if (link == null) finish()
+        else if (result.phase == Phase.STANDBY && !cancelling) link?.triggers?.respond(result)
+        else abort()
+    }
 }

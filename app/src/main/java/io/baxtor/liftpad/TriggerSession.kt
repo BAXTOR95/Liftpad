@@ -14,10 +14,13 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
         const val CENTER_MS = 1000L
         const val CENTER_PACKETS = 25
         const val IDLE_MS = 30_000L
+        const val STOP_PACKETS = 24
         // Only the timed test has a maximum run length. Fault checks apply in both modes.
         const val MAX_TIMED_CYCLE_MS = TriggerCycle.ACTIVE_LIMIT + TriggerCycle.BACKUP_MS + 500L
     }
     private val reply = AtomicReference<TriggerOutput?>(null)
+    private val pendingStop = AtomicReference<StopOrigin?>(null)
+    val stopPending get() = pendingStop.get() != null
     private val started = AtomicBoolean(false)
     val log = MotorLog()
     @Volatile var latest = TriggerOutput(Phase.WAITING)
@@ -34,20 +37,30 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
         private set
     @Volatile var stopAttempted = false
         private set
+    @Volatile var terminalStopSends = 0
+        private set
     @Volatile var confirmed = 0
         private set
     @Volatile var reason = ""
         private set
 
-    // The same run may return to VERIFY after a new landing request. Each needs its own check.
+    // Only an explicit pilot stop on a live manual session can keep its sockets.
+    // Return false to use the terminal cancellation path, including before first takeoff.
+    fun requestStop(origin: StopOrigin): Boolean {
+        if (timed || !requested || stopAttempted || latest.phase == Phase.DONE) return false
+        if (latest.phase != Phase.STOPPING) pendingStop.compareAndSet(null,origin)
+        return true
+    }
+
+    // A stop can happen between runs, when the round number does not change.
     private fun TriggerOutput.matches(other: TriggerOutput) =
-        phase == other.phase && round == other.round && landAttempt == other.landAttempt
+        phase == other.phase && round == other.round && landAttempt == other.landAttempt && stopId == other.stopId
 
     // VERIFY means "I see stationary motors". STANDBY means "end this confirmed idle session".
     // No UI reply is allowed to request takeoff or suppress an emergency.
     fun respond(shown: TriggerOutput): Boolean {
         val current = latest
-        if (shown.phase != Phase.VERIFY && shown.phase != Phase.STANDBY) return false
+        if (stopPending || (shown.phase != Phase.VERIFY && shown.phase != Phase.CHECK_STOP && shown.phase != Phase.STANDBY)) return false
         if (shown.round <= 0 || !shown.matches(current)) return false
         return reply.compareAndSet(null, shown)
     }
@@ -69,6 +82,9 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
         var warmPackets = 0
         var active = false
         var cleanExit = false
+        var stopId = 0
+        var stopOrigin: StopOrigin? = null
+        var stopRemaining = 0
         var cycle = TriggerCycle(tuning,mode)
         val stick = StickCheck()
         try {
@@ -83,7 +99,7 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                 val video = videoOk(now)
                 if (requested && !video) { reason = "Camera link stalled"; break }
                 if (active && now >= activeDeadline) { reason = "Motor test time limit"; break }
-                if (!active && now >= idleDeadline) {
+                if (!active && !stopPending && now >= idleDeadline) {
                     cleanExit = confirmed > 0
                     reason = when {
                         cleanExit -> "Idle session ended"
@@ -109,7 +125,18 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                 }
                 val controls = input()
                 val response = reply.getAndSet(null)?.takeIf { it.matches(latest) }
-                if (!active && confirmed > 0 && response?.phase == Phase.STANDBY) {
+                val emergency = pendingStop.getAndSet(null)
+                if (emergency != null) {
+                    // Never run the old cycle again, even if the pilot was already between runs.
+                    stopOrigin = emergency
+                    stopRemaining = STOP_PACKETS
+                    stopId++
+                    idleDeadline = Long.MAX_VALUE
+                    stick.reset()
+                    cycle = TriggerCycle(tuning,mode)
+                    landing = false
+                }
+                if (stopOrigin == null && !active && confirmed > 0 && response?.phase == Phase.STANDBY) {
                     cleanExit = true
                     reason = "Session ended"
                     break
@@ -123,6 +150,9 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                 } else if (stableAt < 0) stableAt = now
                 val stable = now-stableAt
                 var output = when {
+                    stopRemaining > 0 -> TriggerOutput(Phase.STOPPING,MotorCommand.STOP,
+                        progress=(STOP_PACKETS-stopRemaining+1)/STOP_PACKETS.toFloat(),stopOrigin=stopOrigin)
+                    stopOrigin != null -> TriggerOutput(Phase.CHECK_STOP,stopOrigin=stopOrigin)
                     !video -> TriggerOutput(Phase.WAITING, remainingMs = idleDeadline-now)
                     stable < CENTER_MS || warmPackets < CENTER_PACKETS -> TriggerOutput(Phase.NEUTRAL,
                         progress = minOf(stable/CENTER_MS.toFloat(), warmPackets/CENTER_PACKETS.toFloat()),
@@ -146,10 +176,14 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                     break
                 }
                 // Check the timer and fault paths BEFORE accepting the pilot's observation.
-                if (output.phase == Phase.VERIFY && response?.phase == Phase.VERIFY &&
+                if ((output.phase == Phase.VERIFY || output.phase == Phase.CHECK_STOP) &&
+                    response?.phase == output.phase && response.stopId == stopId && !stopPending &&
                     controls.raw.centered() && (!timed || output.remainingMs > clock()-now)) {
-                    confirmed++
-                    log.confirmStationary(now)
+                    if (!routeOk()) { reason = "Wi-Fi changed"; break }
+                    if (active) confirmed++
+                    if (output.phase == Phase.CHECK_STOP) log.confirmEmergency(now)
+                    else log.confirmStationary(now)
+                    stopOrigin = null
                     active = false
                     landing = false
                     activeDeadline = Long.MAX_VALUE
@@ -159,7 +193,7 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                     output = TriggerOutput(Phase.STANDBY)
                 }
                 val takeoff = output.command == MotorCommand.TAKEOFF
-                if (!active && !takeoff && output.phase !in listOf(Phase.NEUTRAL,Phase.WAITING))
+                if (!active && !takeoff && stopOrigin == null && output.phase !in listOf(Phase.NEUTRAL,Phase.WAITING))
                     output = output.copy(remainingMs = idleDeadline-now)
                 if (takeoff && !active) {
                     // Do not rely on the periodic route check for a new takeoff.
@@ -173,6 +207,8 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                 val beforeSend = clock()
                 if (closed() || beforeSend-now > 100L || beforeSend >= activeDeadline ||
                     (!active && beforeSend >= idleDeadline)) { reason = "Test interrupted"; break }
+                // A pilot stop arriving during input processing beats a pending launch or movement.
+                if (stopPending) continue
                 if (takeoff && !active) {
                     // A send can fail after transmission. Always attempt a stop on error.
                     requested = true
@@ -182,6 +218,11 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                 }
                 val round = if (active) confirmed+1 else confirmed
                 write(output.packet())
+                if (output.command == MotorCommand.STOP) {
+                    if (stopRemaining == STOP_PACKETS) log.noteEmergency(checkNotNull(stopOrigin))
+                    stopRemaining--
+                    stopSends++
+                }
                 if (video && warmPackets < CENTER_PACKETS) warmPackets++
                 if (takeoff) takeoffSends++
                 if (output.command == MotorCommand.LAND && output.landAttempt != latest.landAttempt) {
@@ -189,7 +230,7 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                     elapsedFrom = now
                     log.noteLandingRequest(output.landAttempt,output.landCause)
                 }
-                latest = output.copy(round = round, elapsedMs = if (active) now-elapsedFrom else 0L)
+                latest = output.copy(round = round, stopId = stopId, elapsedMs = if (active) now-elapsedFrom else 0L)
                 sent++
                 next = maxOf(next + Wire.PERIOD_MS, clock()+15L)
                 next = minOf(next, if (active) activeDeadline else idleDeadline)
@@ -198,14 +239,14 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
         } finally {
             // Only deliberate exits from confirmed idle or idle expiry can omit the cut.
             // Any cancellation, failure or unconfirmed landing ends the whole connection.
-            if (requested && (!cleanExit || active || closed())) {
+            if (requested && (!cleanExit || active || closed() || stopPending || stopOrigin != null)) {
                 stopAttempted = true
                 val cut = TriggerOutput(Phase.STOP,MotorCommand.STOP,round=if (active) confirmed+1 else confirmed)
                 latest = cut
                 val bytes = cut.packet()
-                repeat(24) { i ->
+                repeat(STOP_PACKETS) { i ->
                     if (i > 0) try { pause(Wire.PERIOD_MS) } catch (_: InterruptedException) { }
-                    try { write(bytes); stopSends++; sent++ } catch (_: Exception) { }
+                    try { write(bytes); stopSends++; terminalStopSends++; sent++ } catch (_: Exception) { }
                 }
             }
             if (reason.isEmpty()) reason = if (requested) "Test interrupted" else "Setup cancelled"

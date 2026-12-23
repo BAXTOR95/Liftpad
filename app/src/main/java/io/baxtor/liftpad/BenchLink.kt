@@ -29,6 +29,8 @@ internal class BenchLink(
     init { require(!axes || triggers == null) }
     @Volatile var lastUiMs = -1000L
     private val route = DroneWifi(context)
+    @Volatile var startupWifiIssue: DroneWifi.Missing? = null
+        private set
     private val peer = InetAddress.getByName(Wire.HOST)
     private val stop = AtomicBoolean(false)
     private val gate = BenchGate(tuning, axes)
@@ -43,7 +45,10 @@ internal class BenchLink(
     fun start() {
         thread(name = "Bench UDP", isDaemon = true) {
             val result = try {
-                val selected = route.selectWifi() ?: error("Join the drone Wi-Fi in Android settings and close RCFPVPro.")
+                val selected = route.selectWifi() ?: run {
+                    startupWifiIssue = route.missing
+                    error(route.missing.message + " Check the drone Wi-Fi in Android settings.")
+                }
                 route.openSocket(selected, Wire.HELLO_PORT).use { video ->
                     route.openSocket(selected, Wire.DATA_PORT).use { controls ->
                         runSession(selected, video, controls)

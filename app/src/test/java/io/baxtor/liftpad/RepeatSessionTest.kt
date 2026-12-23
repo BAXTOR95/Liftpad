@@ -273,8 +273,175 @@ class RepeatSessionTest {
         assertFalse(r.session.requested)
     }
 
-    @Test fun twoCyclesOneHelloAndOneControlSocketWithExplicitIdleExit() {
-        val r=Rig()
+
+    @Test fun threeConfirmedRunsThenExitOrAccidentalButtonNeverCreatesRunFour() {
+        // Same relative launch, landing and check times as the pilot's report.
+        val launches=listOf(2200L,20200L,36200L)
+        val lands=listOf(12320L,29040L,45040L)
+        val checks=listOf(17280L,33520L,49040L)
+        for (accidental in listOf(false,true)) {
+            val r=Rig(TriggerSession(Tuning()))
+            r.session.log.record(0,7070,7080,Wire.hello())
+            var before:TriggerOutput?=null
+            r.play(pad={ t->
+                val i=launches.indexOfLast { t >= it-920L }
+                when {
+                    i<0 -> Pad()
+                    t<launches[i]-720L -> Pad(rightX=.75f)
+                    t in launches[i]-600L..launches[i]+240L -> Pad(triangleAt=launches[i]-600L)
+                    t in lands[i]..lands[i]+1160L -> Pad(crossAt=lands[i],crossHeld=true)
+                    else -> Pad()
+                }
+            },tick={ out->
+                if (now+40 in checks) {
+                    assertEquals(Phase.VERIFY,out.phase)
+                    assertTrue(session.respond(out))
+                }
+                when (now) {
+                    49360L -> {
+                        assertEquals(Phase.STANDBY,out.phase)
+                        assertEquals(3,session.confirmed)
+                        before=out
+                        assertTrue(session.respond(out))
+                        if (accidental) assertTrue(session.requestStop(StopOrigin.BUTTON))
+                    }
+                    49400L -> assertEquals(Phase.STOPPING,out.phase)
+                    51000L -> {
+                        assertEquals(Phase.CHECK_STOP,out.phase)
+                        assertEquals(StopOrigin.BUTTON,out.stopOrigin)
+                        assertEquals(3,out.round)
+                        assertTrue(session.respond(out))
+                    }
+                    52000L -> {
+                        assertEquals(Phase.STANDBY,out.phase)
+                        assertFalse(session.respond(before!!))
+                        assertTrue(session.respond(out))
+                    }
+                }
+            })
+            assertEquals(3,r.session.confirmed)
+            assertEquals(75,r.times(1).size)
+            assertEquals(150,r.times(2).size)
+            assertEquals(if (accidental) List(24){49400L+it*40} else emptyList<Long>(),r.times(4))
+            assertEquals("Session ended",r.session.reason)
+            assertEquals("3 runs confirmed by you",r.session.log.headline())
+            val report=r.session.log.summary(511)
+            for (s in listOf("3 / 3","Cross +10.12 s","Land to check  4.96 s","Checked +13.32 s",
+                "Checked +12.84 s","Mismatches  0")) assertTrue(report,s in report)
+            if (accidental) assertTrue(report,"Between runs  1" in report && "Last via Stop button" in report)
+            assertFalse("Run 4" in report)
+        }
+    }
+
+    @Test fun circleDuringLiftKeepsTheOriginalSocketAndRequiresAllNewInputs() {
+        val r=Rig(TriggerSession(Tuning()))
+        r.loopback { send->
+            r.play(pad={t->when {
+                t in 3240L..4480L -> Pad(r2=1f)
+                t in 4520L..5360L -> Pad(rightY=1f,triangleAt=4520L)
+                t in 5760L..6680L -> Pad(triangleAt=5760L) // No fresh stick check yet.
+                t in 10160L..10400L -> Pad(crossAt=10160,crossHeld=true)
+                else -> r.twice(t)
+            }},tick={out->when (now) {
+                3560L -> {
+                    assertNotEquals(Channels(),out.channels)
+                    assertTrue(session.requestStop(StopOrigin.CIRCLE))
+                }
+                3840L -> {
+                    assertEquals(Phase.STOPPING,out.phase)
+                    assertFalse(session.respond(out))
+                    assertTrue(session.requestStop(StopOrigin.BUTTON)) // Coalesce during the burst.
+                }
+                4680L,5640L -> {
+                    assertEquals(Phase.CHECK_STOP,out.phase)
+                    assertEquals(StopOrigin.CIRCLE,out.stopOrigin)
+                    assertTrue(session.respond(out))
+                }
+                5440L -> assertEquals(0,session.confirmed)
+                11640L -> {
+                    assertEquals(Phase.VERIFY,out.phase)
+                    assertTrue(session.respond(out))
+                }
+                12000L -> assertTrue(session.respond(out))
+            }},send=send)
+        }
+        assertEquals(List(24){3600L+40*it},r.times(4))
+        assertTrue(r.frames.filter { it.first in 4560L until 8200L }.all { it.second.contentEquals(Wire.frame(Channels())) })
+        assertEquals(listOf(2200L,8200L),r.times(1).chunked(25).map{it.first()})
+        assertEquals(25,r.times(2).size)
+        assertEquals(2,r.session.confirmed)
+        assertEquals(0,r.session.terminalStopSends)
+        assertTrue(r.frames.zipWithNext().all { (a,b) -> b.first-a.first==40L })
+        val report=r.session.log.summary(100)
+        for (s in listOf("2 / 2","Emergency stop +1.40 s","Run 2   ·   Cross","Stop  24","Mismatches  0"))
+            assertTrue(report,s in report)
+    }
+
+    @Test fun aSecondEmergencyRequiresNewConfirmationAndBlocksMotionUntilThen() {
+        val r=Rig(TriggerSession(Tuning()))
+        r.session.log.record(0,7070,7080,Wire.hello())
+        var old:TriggerOutput?=null
+        r.play(pad={ t->when {
+            t in 6040L until 40000L -> Pad(r2=.9f,crossAt=t,crossHeld=true,triangleAt=t)
+            else -> r.twice(t)
+        }},tick={out->when(now){
+            5640L -> {
+                assertTrue(session.respond(out))
+                assertTrue(session.requestStop(StopOrigin.CIRCLE))
+            }
+            6800L -> {
+                old=out
+                assertEquals(Phase.CHECK_STOP,out.phase)
+                assertEquals(0,session.confirmed)
+                assertTrue(session.requestStop(StopOrigin.BUTTON))
+                assertFalse(session.respond(out))
+            }
+            40600L -> {
+                assertEquals(Phase.CHECK_STOP,out.phase)
+                assertEquals(2,out.stopId)
+                assertFalse(session.respond(old!!))
+                assertTrue(session.respond(out))
+            }
+            41000L -> assertTrue(session.respond(out))
+        }})
+        assertEquals(1,r.session.confirmed)
+        assertEquals(48,r.session.stopSends)
+        assertEquals(25,r.times(1).size)
+        assertEquals(25,r.times(2).size)
+        assertTrue(r.frames.filter{it.first>=7800L}.all{it.second.contentEquals(Wire.frame(Channels()))})
+        assertTrue("Pilot stops  2" in r.session.log.summary(0))
+    }
+
+    @Test fun losingVideoRouteUiOrFocusDuringStopOrCheckAlwaysEndsTheSession() {
+        for (at in listOf(3960L,5040L)) for (fault in 0..3) {
+            val r=Rig(TriggerSession(Tuning()))
+            r.play(pad=r::twice,video={it>=200 && (fault!=0 || it<at)},
+                route={fault!=1 || it<at},ui={fault!=2 || it<at},
+                tick={if (now==3560L) assertTrue(session.requestStop(StopOrigin.CIRCLE))
+                    if (now==at-40L && fault==3) cancelled=true})
+            assertEquals(24,r.session.terminalStopSends)
+            assertEquals(List(24){at+40*it},r.times(4).takeLast(24))
+            assertEquals(Phase.DONE,r.session.latest.phase)
+            assertEquals(0,r.session.confirmed)
+            assertEquals(25,r.times(1).size)
+        }
+    }
+
+    @Test fun stopWriteFailureCannotReturnToStandbyOrHideAFailedFinalStop() {
+        val r=Rig(TriggerSession(Tuning()))
+        assertThrows(java.io.IOException::class.java) {
+            r.play(tick={ if(now==3560L) assertTrue(session.requestStop(StopOrigin.BUTTON)) },
+                send={if(r.now>=3680L) throw java.io.IOException("Socket unavailable")})
+        }
+        assertTrue(r.session.stopAttempted)
+        assertEquals(2,r.session.stopSends)
+        assertEquals(0,r.session.terminalStopSends)
+        assertEquals(Phase.DONE,r.session.latest.phase)
+        assertEquals(0,r.session.confirmed)
+    }
+
+    private fun Rig.loopback(body: ((ByteArray) -> Unit) -> Unit) {
+        val r=this
         val local=InetAddress.getByName("127.0.0.1")
         val sender=MotorSender(local,r.session.log){r.now}
         DatagramSocket(7080,local).use { rx ->
@@ -290,18 +457,25 @@ class RepeatSessionTest {
             DatagramSocket(7070,local).use { camera ->
                 DatagramSocket(7060,local).use { control ->
                     send(camera,Wire.hello())
-                    r.play(pad=r::twice, tick={out->
-                        if(now==5640L || now==15640L) {
-                            assertEquals(Phase.VERIFY,out.phase)
-                            assertTrue(session.respond(out))
-                        }
-                        if(now==16000L) {
-                            assertEquals(Phase.STANDBY,out.phase)
-                            assertTrue(session.respond(out))
-                        }
-                    },send={send(control,it)})
+                    body { send(control,it) }
                 }
             }
+        }
+    }
+
+    @Test fun twoCyclesOneHelloAndOneControlSocketWithExplicitIdleExit() {
+        val r=Rig()
+        r.loopback { send->
+            r.play(pad=r::twice, tick={out->
+                if(now==5640L || now==15640L) {
+                    assertEquals(Phase.VERIFY,out.phase)
+                    assertTrue(session.respond(out))
+                }
+                if(now==16000L) {
+                    assertEquals(Phase.STANDBY,out.phase)
+                    assertTrue(session.respond(out))
+                }
+            },send=send)
         }
         assertEquals(2,r.session.confirmed)
         assertEquals("Session ended",r.session.reason)

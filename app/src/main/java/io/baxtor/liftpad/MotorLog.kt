@@ -24,6 +24,10 @@ internal class MotorLog {
     private val landCounts = mutableListOf<Int>()
     private var previousLand = false
     private var stopTime = -1L
+    private var pilotStops = 0
+    private var betweenStops = 0
+    private var checkedStops = 0
+    private var lastStopOrigin: StopOrigin? = null
     var stickCenteredAt = -1L
     var landCause: LandCause? = null
     private var videoPort = -1
@@ -66,6 +70,7 @@ internal class MotorLog {
                     if (firstLaunch < 0) firstLaunch = at
                     if (observed >= 0) landCause = null
                     launch = at
+                    stopTime = -1L
                     landTime = -1L
                     landRequests = 0
                     lastRetry = -1L
@@ -99,6 +104,12 @@ internal class MotorLog {
         landRequests = number
     }
 
+    fun noteEmergency(source: StopOrigin) {
+        pilotStops++
+        if (observed >= 0) betweenStops++
+        lastStopOrigin = source
+    }
+
     // Timestamps describe local operations. This is a pilot report, never telemetry.
     private fun delay(a: Long, b: Long) = String.format(Locale.US,"%.2f s",(b-a)/1000.0)
 
@@ -126,6 +137,21 @@ internal class MotorLog {
             "Checked +${delay(launch,at)}    ·    Land to check  ${delay(landTime,at)}\n" + runPackets())
     }
 
+    // Checking a stop in standby must never turn three completed runs into four.
+    fun confirmEmergency(at: Long) {
+        if (launch < 0 || stopTime < 0) return
+        checkedStops++
+        if (observed < 0) {
+            observed = at
+            confirmations++
+            if (history.size == 3) history.removeFirst()
+            val landInfo = if (landTime < 0) "" else "    ·    Land +${delay(launch,landTime)}"
+            history.addLast("Run $cycles   ·   Emergency stop +${delay(launch,stopTime)}$landInfo\n" +
+                "Checked +${delay(launch,at)}    ·    ${lastStopOrigin?.label}\n" + runPackets())
+        }
+        stopTime = -1L
+    }
+
     fun headline(): String = when {
         launch < 0 -> "No takeoff sent"
         observed >= 0 && stopTime < 0 -> if (confirmations == 1) "1 run confirmed by you" else "$confirmations runs confirmed by you"
@@ -142,6 +168,10 @@ internal class MotorLog {
         return buildString {
             if (cycles > 0) {
                 append("Motor checks by pilot  $confirmations / $cycles\n")
+                if (pilotStops > 0) {
+                    append("Pilot stops  $pilotStops    ·    Between runs  $betweenStops\n")
+                    append("Stop checks  $checkedStops    ·    Last via ${lastStopOrigin?.label}\n")
+                }
                 for (entry in history) append("\n$entry\n")
                 if (observed >= 0 && stopTime >= 0) append("Emergency stop after confirmation\n")
                 append("\n")

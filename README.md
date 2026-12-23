@@ -1,10 +1,10 @@
-# Liftpad Lab 0.6.2
+# Liftpad Lab 0.6.3
 
 Liftpad Lab is a native Android app for a DualSense controller and the WiFiUFO camera drone. Use it for offline practice and motor testing with **all four propellers removed**. Never fly with this build. No reliable motor, altitude or touchdown feedback is available.
 
-The supplied APK updates the existing Lab app, including 0.6.1, using the same application ID (`io.baxtor.liftpad.lab`) and signing certificate. A local Android Studio build will generally use a different key. The original Liftpad 0.1.0 is a separate app.
+The supplied APK updates the existing Lab app, including 0.6.2, using the same application ID (`io.baxtor.liftpad.lab`) and signing certificate. A local Android Studio build will generally use a different key. The original Liftpad 0.1.0 is a separate app.
 
-## Manual motor test in 0.6.2
+## Manual motor test in 0.6.3
 
 **Manual is the default.** Leave **Optional timed test** unchecked. With a healthy connection and the app in the foreground, elapsed time alone never requests landing or an emergency stop during a run. Stay with the drone and keep Circle within reach. The app cannot tell whether the motors are spinning.
 
@@ -24,7 +24,7 @@ Use **Triggers** on the controller card. Start in offline practice with drone po
 | R2 | Proportional up input during the active phase. Full pressure has no special action. |
 | L2 | Proportional down input during the active phase. Full pressure has no special action. |
 | Cross (X) | Tap to request a normal landing, even during takeoff. A hold can add one burst. A fresh press at the motor check starts another request. |
-| Circle | Emergency stop during a motor test. Cancels setup or resets offline practice. |
+| Circle | Requests an emergency stop after takeoff. A healthy manual session stays open for a motor check. Cancels initial setup or resets offline practice. |
 
 **Triangle can start the motors and request automatic ascent.** The known command is takeoff. We have no verified command to arm at idle. The app cannot confirm motor status, altitude, vertical direction or ground contact. The supplied manual (printed page 11) describes an automatic ascent to 1.5 meters for the physical remote. Behavior over Wi-Fi may differ.
 
@@ -61,10 +61,28 @@ One pilot reported that the motors started while the light blinked slowly. A sol
 | Check all four motors | Sends neutral while awaiting your observation. Manual mode has no confirmation deadline. | If any motor is turning or you are unsure, press Circle immediately. Only if all four have stopped, release the controls and tap **All four motors stopped**. |
 | Between runs | Keeps the connection open and sends neutral for up to 30 seconds before idle timeout | Tap **End session** to finish. To repeat, move the right stick halfway, center it and wait for the next Triangle prompt. |
 
-**Circle or the red stop button ends the session.** After any attempted takeoff, this requests 24 emergency stop packets. Detected faults still trigger the emergency sequence in both modes. No stop command guarantees a physical stop.
+### Finish normally or stop the motors
+
+To finish after a confirmed landing, tap the green **End session** button in **Between runs**. This closes the link without sending emergency commands. Android Back at that prompt has the same effect. The red **Emergency stop** button stays at the bottom of the screen.
+
+After a takeoff request, press **Circle** or tap the red button for an emergency. Liftpad attempts 24 stop packets. No command guarantees a physical stop. In a healthy manual test, Liftpad keeps the same camera and control sockets open. It then sends only neutral controls while waiting for a new check. This also applies to an emergency stop between runs.
+
+1. Release the controls. Stay clear. If a motor keeps spinning or you are unsure, press Circle again and disconnect power when safe. Do not confirm.
+2. Only when you can see that all four motors have stopped, tap **All four motors stopped**. An earlier confirmation cannot clear this check. A stop between runs does not add another run.
+3. At **Between runs**, tap **End session** to finish. To repeat a bench test, complete a new right stick check and a fresh Triangle hold at the prompt. Liftpad never resumes motion automatically.
+
+A timed test ends on emergency stop. A detected interruption after takeoff in either mode still triggers the emergency sequence and closes the session. Keeping sockets open cannot guarantee that the drone will accept another command.
+
+![Simulated manual stop check](docs/stop-check.png)
 
 ![Simulated motor check](docs/motor-check.png)
 ![Simulated standby prompt](docs/between-runs.png)
+
+### When setup cannot find the drone
+
+If **No drone Wi-Fi route** appears, Liftpad found no matching direct Wi-Fi network, local address or gateway. The report identifies the missing step. No startup packet went out. Tap **Open Wi-Fi settings** to check the connection. The app never switches networks or restarts a test on its own.
+
+![Simulated setup with no direct Wi-Fi network](docs/missing-wifi.png)
 
 ### Reading the report
 
@@ -73,11 +91,12 @@ The app counts decoded camera frames and successful local sends. It keeps no vid
 | Reading | Interpretation |
 | --- | --- |
 | Motor checks by pilot | Number of confirmations and runs. The last three checks show the cause of landing and times from the corresponding takeoff request. |
-| Run | Cross in manual mode. In timed mode, Cross, the 6 s timer or both on the same control tick. The times with a plus sign are relative to that run's first takeoff send. |
+| Run | Cross or a pilot emergency stop in manual mode. In timed mode, Cross, the 6 s timer or both on the same control tick. The times with a plus sign are relative to that run's first takeoff send. |
 | Land to check | Time from the first land send to the pilot's confirmation. This includes reaction time. |
 | Takeoff, Land, Lift within a run | Local packet counts. Land 25 + 25 means two groups with 25 sends each. Lift counts ordinary packets with a nonzero vertical input, including partial trigger movements. |
 | Landing requests, Last retry | Each accepted press or timed landing counts once. Last retry shows the latest retry time relative to takeoff. |
 | Land bursts, Land to stop | Number of packet groups in the unconfirmed run and time between the first landing and first emergency stop sends. One request can include two groups. |
+| Pilot stops, Between runs, Stop checks | Manual emergency requests that began sending, how many occurred after a confirmed run, and how many stop checks you confirmed. A repeated stop requires a fresh check. |
 | Startup to stick | Time from the camera request until the first stick check finishes. This includes the pilot's reaction time. |
 | Stick centered | Time from the first centered control until the first local right stick check finished. The app cannot see the LED. |
 | UDP | Local camera and control ports, followed by the destination port. Expected values are 7070, 7060 and 7080. |
@@ -108,7 +127,7 @@ An interruption after takeoff ends the session. The sender attempts an emergency
 
 The original app’s three recorded delays from camera startup to first control were about 3.71, 2.45 and 7.06 seconds. Version 0.4.3 used a fixed 7.06 seconds plus at least five seconds of neutral traffic. The new setup uses actual frame availability. The stick check measures pilot input only.
 
-One RCFPVPro capture shows an uninterrupted stream after an emergency command and a new takeoff request about 3.48 seconds after the last stop packet. In another recording, ordinary landing and takeoff bursts were separated by neutral controls. Neither recording establishes that a particular command was accepted. Earlier Liftpad sessions could fail on a second attempt. The cause of rapid blinking remains unknown. A second launch on the same connection has worked after a pilot-confirmed stop. Circle always ends the session.
+One RCFPVPro capture shows an uninterrupted stream after an emergency command and a new takeoff request about 3.48 seconds after the last stop packet. In another recording, ordinary landing and takeoff bursts were separated by neutral controls. Neither recording establishes that a particular command was accepted. Earlier Liftpad sessions could fail on a second attempt. The cause of rapid blinking remains unknown. In a 0.6.2 bench test the pilot confirmed three consecutive Cross landings before pressing the emergency button. The next attempt failed before sending the startup packet. That result cannot tell us how the firmware handles a new request after an emergency stop. Version 0.6.3 keeps a healthy manual link open to isolate this behavior.
 
 ### Evidence for the command mapping
 
@@ -187,7 +206,7 @@ Open this directory in Android Studio with JDK 17, Android SDK Platform 35 and B
 
 On Windows, run `gradlew.bat :app:assembleDebug :app:testDebugUnitTest`. On macOS or Linux, run `./gradlew :app:assembleDebug :app:testDebugUnitTest`. The APK appears in `app/build/outputs/apk/debug/`. Gradle 8.11.1, AGP 8.9.2, Kotlin 2.1.10, minSdk 26, targetSdk 35. Sony lists Android 12 or newer for DualSense support.
 
-`RepeatSessionTest.kt` exercises Cross retries, stale confirmations, interrupted retries, a late Cross press in both modes, a simulated minute before landing, delayed pilot confirmation, two runs on a single loopback connection, new input requirements, missed timed confirmations, loss of video, interruptions, send failures and the emergency path. `TriggerReplayTest.kt` replays synthetic inputs based on previous reports, including explicit cancellations at the earlier stop times. These tests cannot simulate the drone’s firmware or the physical motors.
+`RepeatSessionTest.kt` exercises Cross retries, stale confirmations, interrupted retries, a late Cross press in both modes, a simulated minute before landing, delayed pilot confirmation, two runs on a single loopback connection, new input requirements, missed timed confirmations, loss of video, interruptions, send failures and the emergency path. `TriggerReplayTest.kt` replays synthetic inputs based on previous reports, including explicit cancellations at the earlier stop times. The manual stop tests also replay three consecutive landings, compare a clean exit with a stop between runs, check repeated stops and verify a new deliberate launch on the same loopback sockets. These tests cannot simulate the drone’s firmware or the physical motors.
 
 Tests use loopback UDP for the camera request and response and the motor sequence (127.0.0.1 on ports 7060, 7070 and 7080), simulated Android views for the document picker, and synthetic image fragments. They also cover the packet format, malformed frames, independent controls, dead zones, proportional trigger mixing, bounded output, timeout and release behavior, camera fragment handling and Android UI behavior. The optional capture tests read the original PCAPdroid files from an absolute directory specified by the environment variable `LIFTPAD_CAPTURES`. These tests skip if the variable is unset. The labeled test uses PCAPdroid_22_Dec_20_07_51.pcap. Raw captures stay out of the project. To save Robolectric renders set `LIFTPAD_SCREENSHOTS` to an existing directory before running tests with `--rerun-tasks`.
 
@@ -223,7 +242,7 @@ All production Kotlin files are under `app/src/main/java/io/baxtor/liftpad/`.
 * `TriggerActivity.kt` separates offline practice and the real motor test.
 * `TriggerCycle.kt` implements the input gestures, optional time limits and mutually exclusive command encoding.
 * `StickCheck.kt` recognizes a new right stick movement and release with the other controls centered.
-* `TriggerSession.kt` owns the live session, per-run safety checks, pilot confirmations and terminal emergency stop sequence.
+* `TriggerSession.kt` owns the live session, per-run safety checks, pilot confirmations, manual stop checks and emergency shutdown on faults.
 * `MotorLog.kt` checks successful local sends against the captured action bytes and summarizes timing and port information.
 * `AndroidPad.kt` reads Android axes with alternate mappings for right stick and analog triggers.
 * `Controls.kt` contains the mixer, frame encoder and output gate.

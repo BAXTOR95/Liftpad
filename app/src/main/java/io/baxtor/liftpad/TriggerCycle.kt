@@ -8,7 +8,9 @@ internal enum class MotorCommand(val code: Int) {
 
 internal enum class CycleMode { MANUAL, TIMED, PRACTICE }
 
-internal enum class Phase { WAITING, CAMERA, NEUTRAL, CHECK_STICK, RECENTER, CENTER, READY, HOLD_TRIANGLE, START, ACTIVE, LAND, VERIFY, STANDBY, STOP, DONE }
+internal enum class Phase { WAITING, CAMERA, NEUTRAL, CHECK_STICK, RECENTER, CENTER, READY, HOLD_TRIANGLE, START, ACTIVE, LAND, VERIFY, STANDBY, STOPPING, CHECK_STOP, STOP, DONE }
+
+internal enum class StopOrigin(val label: String) { CIRCLE("Circle"), BUTTON("Stop button") }
 
 internal enum class LandCause(val label: String) {
     CROSS("Cross"), TIMER("6 s timer"), BOTH("Cross and timer together")
@@ -26,7 +28,9 @@ internal data class TriggerOutput(
     val round: Int = 0,
     val landStep: LandStep = LandStep.SINGLE,
     val elapsedMs: Long = 0L,
-    val landAttempt: Int = 0
+    val landAttempt: Int = 0,
+    val stopId: Int = 0,
+    val stopOrigin: StopOrigin? = null
 ) {
     fun packet(): ByteArray {
         require(command == MotorCommand.NONE || channels == Channels())

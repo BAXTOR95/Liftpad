@@ -240,7 +240,7 @@ class TriggerUiTest {
         assertTrue(details.text.contains("Startup to stick  5.24 s"))
         assertTrue(details.text.contains("6 s timer"))
         assertTrue(details.text.contains("Stop  0"))
-        assertFalse(shown.any { it.text=="Motor test…" || it.text.startsWith("Stop motors") })
+        assertFalse(shown.any { it.text=="Motor test…" || it.text.startsWith("Emergency stop") })
         val pos=IntArray(2)
         details.getLocationOnScreen(pos)
         assertTrue(pos[1]+details.height < root.height)
@@ -263,13 +263,13 @@ class TriggerUiTest {
     }
 
     @Test @Config(qualifiers="w412dp-h892dp-port-mdpi")
-    fun cancellationRecordsOnlyTheFirstSourceAndPreservesTheRunNumber() {
+    fun timedCancellationRecordsOnlyTheFirstSourceAndPreservesTheRunNumber() {
         for (first in listOf("Circle pressed","Stop button pressed",null)) {
             val life=Robolectric.buildActivity(TriggerActivity::class.java).setup()
             life.windowFocusChanged(true)
             val a=life.get()
             val root=a.window.decorView
-            val run=TriggerSession(Tuning())
+            val run=TriggerSession(Tuning(),CycleMode.TIMED)
             val inert=BenchLink(a,Tuning(),false,run) {_,_-> fail("Unexpected network session") }
             fun set(target:Any,k:String,v:Any) {
                 target.javaClass.getDeclaredField(k).apply { isAccessible=true; set(target,v) }
@@ -280,7 +280,7 @@ class TriggerUiTest {
             set(run,"confirmed",1)
             set(run,"latest",TriggerOutput(Phase.VERIFY,remainingMs=1400L,round=2))
             shadowOf(Looper.getMainLooper()).idleFor(100,TimeUnit.MILLISECONDS)
-            val button=nodes(root).filterIsInstance<Button>().single { it.text.startsWith("Stop motors") }
+            val button=nodes(root).filterIsInstance<Button>().single { it.text.startsWith("Emergency stop") }
             fun circle() {
                 val now=SystemClock.uptimeMillis()
                 val key=KeyEvent(now,now,KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_BUTTON_B,
@@ -298,6 +298,87 @@ class TriggerUiTest {
             assertFalse("All four motors stopped" in shown)
             life.pause().stop().destroy()
         }
+    }
+
+    @Test @Config(qualifiers="w412dp-h892dp-port-mdpi")
+    fun manualStopKeepsTheActivityAndBlocksConfirmationUntilCircleIsReleased() {
+        for (origin in StopOrigin.entries) {
+            val life=Robolectric.buildActivity(TriggerActivity::class.java).setup()
+            life.windowFocusChanged(true)
+            val a=life.get()
+            val root=a.window.decorView
+            val run=TriggerSession(Tuning())
+            val inert=BenchLink(a,Tuning(),false,run) {_,_->fail("Unexpected network session")}
+            fun set(target:Any,k:String,v:Any) {
+                target.javaClass.getDeclaredField(k).apply { isAccessible=true; set(target,v) }
+            }
+            fun frame() {
+                inert.picture.set(Picture(Bitmap.createBitmap(32,32,Bitmap.Config.ARGB_8888),SystemClock.elapsedRealtime()))
+                shadowOf(Looper.getMainLooper()).idleFor(100,TimeUnit.MILLISECONDS)
+            }
+            fun circle(action:Int,repeat:Int=0) {
+                val now=SystemClock.uptimeMillis()
+                val key=KeyEvent(now,now,action,KeyEvent.KEYCODE_BUTTON_B,repeat,0,72,0,0,InputDevice.SOURCE_GAMEPAD)
+                assertTrue(a.dispatchKeyEvent(key))
+            }
+            set(a,"id",35)
+            set(a,"link",inert)
+            set(inert,"decoded",3)
+            set(run,"requested",true)
+            set(run,"latest",TriggerOutput(Phase.STANDBY,round=1))
+            frame()
+            val buttons=nodes(root).filterIsInstance<Button>()
+            val end=buttons.single { it.text=="End session" }
+            val cut=buttons.single { it.text.startsWith("Emergency stop") }
+            val confirm=buttons.single { it.text=="All four motors stopped" }
+            assertTrue(cut.isShown && end.isShown)
+            if (origin==StopOrigin.CIRCLE) circle(KeyEvent.ACTION_DOWN) else cut.performClick()
+            assertTrue(run.stopPending)
+            assertFalse(a.isFinishing || end.isShown || confirm.isShown)
+            assertFalse(a.javaClass.getDeclaredField("cancelling").apply{isAccessible=true}.getBoolean(a))
+            val queue=run.javaClass.getDeclaredField("pendingStop").apply { isAccessible=true }.get(run)
+                as java.util.concurrent.atomic.AtomicReference<*>
+            assertEquals(origin,queue.get())
+            queue.set(null)
+            set(run,"latest",TriggerOutput(Phase.CHECK_STOP,round=1,stopId=1,stopOrigin=origin))
+            frame()
+            if (origin==StopOrigin.CIRCLE) {
+                assertFalse(confirm.isEnabled)
+                circle(KeyEvent.ACTION_DOWN,1)
+                assertFalse(run.stopPending)
+                circle(KeyEvent.ACTION_UP)
+                frame()
+            }
+            assertTrue(confirm.isShown && confirm.isEnabled)
+            assertFalse(end.isShown)
+            set(run,"requested",false)
+            life.pause().stop().destroy()
+        }
+    }
+
+    @Test @Config(qualifiers="w412dp-h892dp-port-mdpi")
+    fun missingWifiOffersSettingsWithoutStartingTheDrone() {
+        val life=Robolectric.buildActivity(TriggerActivity::class.java).setup()
+        life.windowFocusChanged(true)
+        val a=life.get()
+        val root=a.window.decorView
+        fun set(k:String,v:Any) {
+            a.javaClass.getDeclaredField(k).apply { isAccessible=true; set(a,v) }
+        }
+        val issue=DroneWifi.Missing.WIFI
+        set("wifiIssue",issue)
+        set("headline","No drone Wi-Fi route")
+        set("summary",issue.message + " Rejoin the drone Wi-Fi and stay connected without internet. Check the network before starting a new test.")
+        set("report","Manual test   ·   "+MotorLog().summary(0))
+        shadowOf(Looper.getMainLooper()).idleFor(100,TimeUnit.MILLISECONDS)
+        val buttons=nodes(root).filterIsInstance<Button>()
+        val wifi=buttons.single { it.text=="Open Wi-Fi settings" }
+        assertTrue(wifi.isShown)
+        assertFalse(buttons.single { it.text=="End session" }.isShown)
+        shot(root,"missing-wifi")
+        wifi.performClick()
+        assertEquals(android.provider.Settings.ACTION_WIFI_SETTINGS,shadowOf(a).nextStartedActivity.action)
+        life.pause().stop().destroy()
     }
 
     @Test @Config(qualifiers="w412dp-h892dp-port-mdpi")
@@ -361,7 +442,7 @@ class TriggerUiTest {
         val active=show(TriggerOutput(Phase.ACTIVE,remainingMs=4780,elapsedMs=12800,round=1))
         assertTrue(active.contains("R2 up  ·  L2 down"))
         checkClock(active,"Landing timer   4.8 s","Since takeoff   12.8 s")
-        assertTrue(active.any { it.contains("Stop motors") })
+        assertTrue(active.any { it.contains("Emergency stop") })
         if (!timed) shot(root,"landing-prompt")
         val land=show(TriggerOutput(Phase.LAND,landCause=LandCause.CROSS))
         assertFalse(land.any { it.contains("Landing timer") })
@@ -422,7 +503,24 @@ class TriggerUiTest {
         assertTrue("Between runs" in idle)
         assertFalse(stationary.isShown)
         assertTrue(button("End session").isShown)
-        if (!timed) shot(root,"between-runs")
+        val finish=button("End session")
+        val stop=button("Emergency stop    •    Circle")
+        val x=IntArray(2)
+        val y=IntArray(2)
+        finish.getLocationOnScreen(x)
+        stop.getLocationOnScreen(y)
+        assertTrue(stop.isShown && x[1]+finish.height+80 < y[1])
+        if (!timed) {
+            shot(root,"between-runs")
+            val sending=show(TriggerOutput(Phase.STOPPING,MotorCommand.STOP,round=1,progress=.5f,stopId=1))
+            assertTrue("Sending emergency stop" in sending)
+            assertFalse(stationary.isShown || finish.isShown)
+            val checked=show(TriggerOutput(Phase.CHECK_STOP,round=1,stopId=1,stopOrigin=StopOrigin.BUTTON))
+            assertTrue("Check after emergency stop" in checked)
+            assertFalse(finish.isShown)
+            assertTrue(stationary.isShown && stationary.isEnabled)
+            shot(root,"stop-check")
+        }
         set(run,"requested",false)
         life.pause().stop().destroy()
     }
