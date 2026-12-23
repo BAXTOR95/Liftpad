@@ -32,6 +32,10 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
     private lateinit var title: TextView
     private lateinit var hint: TextView
     private lateinit var deadline: TextView
+    private lateinit var triangle: TextView
+    private lateinit var cross: TextView
+    private lateinit var circle: TextView
+    private var circleUntil = 0L
     private lateinit var control: LinearLayout
     private lateinit var detail: TextView
     private lateinit var connected: TextView
@@ -142,21 +146,34 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         row.gap(18)
         r2 = axis("R2   Up",blue)
         control.addView(row,fill())
+        control.gap(12)
+        val keys = stack(true)
+        fun key(name: String): TextView = label(name,13,muted,true).also {
+            it.gravity = Gravity.CENTER
+            keys.addView(it,flex(34))
+        }
+        triangle = key("Triangle")
+        keys.gap(8)
+        cross = key("Cross (X)")
+        keys.gap(8)
+        circle = key("Circle")
+        control.addView(keys,fill())
         body.addView(control,fill()); body.gap(12)
         instructions = card()
         instructions.addView(label("PRACTICE GUIDE",12,muted,true))
         instructions.gap(12)
         fun guide(key: String, color: Int, text: String) {
             val line = stack(true)
-            line.addView(label(key,15,color,true),dp(61),-2)
+            line.addView(label(key,15,color,true),dp(80),-2)
             line.addView(label(text,14),flex())
             instructions.addView(line,fill())
             instructions.gap(13)
         }
-        guide("R2",blue,"Hold fully for 0.6 s to request takeoff. Then release.")
-        guide("R2 / L2",light,"Squeeze lightly to climb or descend. Release both to center.")
-        guide("L2",mint,"Hold fully for 0.6 s to land. Keep holding for one more request, then release at the prompt.")
-        instructions.addView(label("Practice is untimed. In a motor test, landing starts by 6 s. Confirm only if all motors stop. The link then stays open for another run. Circle ends the test.",13,muted),fill())
+        guide("Triangle",mint,"Hold for 0.6 s to request takeoff. Release to use the triggers.")
+        guide("R2 / L2",blue,"Squeeze R2 to climb or L2 to descend. Release to center.")
+        guide("Cross (X)",light,"Tap to request landing. Hold through the first request for one more.")
+        guide("Circle",red,"Emergency stop. Ends a live test or resets practice.")
+        instructions.addView(label("Practice is offline and untimed. The motor test requests landing at 6 s and centers movement after 0.4 s without new axis input.",13,muted),fill())
         body.addView(instructions,fill())
         monitor = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -205,7 +222,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
     private fun confirmTest() {
         if (!canStart() || !hasWindowFocus()) return
         val choose = stack().apply { setPadding(dp(22),dp(12),dp(22),dp(8)) }
-        choose.addView(label("This can start the motors. After landing, confirm only if all four have stopped. Otherwise press Circle immediately. Stop requests may fail.",15,amber),fill())
+        choose.addView(label("Triangle requests takeoff and can start the motors. Cross requests landing. Confirm only if all four have stopped. Otherwise press Circle immediately. Stop requests may fail.",15,amber),fill())
         choose.gap()
         choose.addView(label("Close RCFPVPro and PCAPdroid. Keep the remote off. Use a level bench and stay clear of the motors. If the light keeps flashing, cancel with Circle.",14),fill())
         fun check(s: String) = CheckBox(this).apply {
@@ -338,32 +355,34 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
             Phase.RECENTER -> "Release the right stick" to "The stick only confirms your input. If the light is blinking, press Circle to cancel."
             Phase.WAITING -> if (live) "Connecting" to "Leave both triggers released. Waiting for a fresh camera image."
                 else "Connect your controller" to "Move a DualSense stick and let it return to center."
-            Phase.CENTER -> "Release the controls" to "Let go of both sticks and triggers. Wait for the R2 prompt."
-            Phase.READY -> "Ready for R2" to if (live) "If blinking, cancel with Circle. If solid, hold R2 fully for 0.6 s. You have 6 s from takeoff to finish the L2 hold."
-                else "Keep the sticks centered. Hold R2 fully for 0.6 seconds."
-            Phase.HOLD_R2 -> "Keep holding R2" to "Release now to cancel the takeoff request."
-            Phase.START -> "Release R2" to "Takeoff requested. Get ready to hold L2."
-            Phase.ACTIVE -> if (live) "Hold L2 to land" to "Release R2. Hold L2 fully for 0.6 s to land. Keep holding for a second request."
-                else "Practice at your pace" to "Gently squeeze R2 or L2. To land, release R2 and hold L2 fully for 0.6 s."
-            Phase.HOLD_L2 -> "Keep holding L2" to "Holding through the first request allows one more. Release if all motors stop."
+            Phase.CENTER -> "Release the controls" to "Center both sticks and release the triggers and buttons."
+            Phase.READY -> "Ready for Triangle" to if (live)
+                "If blinking, cancel with Circle. If solid, hold Triangle for 0.6 s to request takeoff. Cross requests landing."
+                else "Keep the controls centered. Hold Triangle for 0.6 s to practice takeoff."
+            Phase.HOLD_TRIANGLE -> "Keep holding Triangle" to "Release now to cancel the takeoff request."
+            Phase.START -> "Takeoff requested" to "Release Triangle. Keep the triggers centered. Cross requests landing."
+            Phase.ACTIVE -> "R2 up  ·  L2 down" to if (live)
+                "Tap Cross (X) to land. Circle requests an emergency stop."
+                else "Try the full trigger range. Press Cross (X) to practice landing."
             Phase.LAND -> when (result.landStep) {
-                LandStep.HOLD_FOR_SECOND -> "Landing request" to
-                    "Keep L2 held for one more request. If all motors stop, release now."
-                LandStep.SECOND -> "Release L2" to if (live)
+                LandStep.HOLD_FOR_SECOND -> "Landing request" to if (live)
+                    "Keep Cross held for one more request. If all motors stop, release now."
+                    else "Release Cross for one request. Keep holding for a second."
+                LandStep.SECOND -> "Release Cross" to if (live)
                     "Second landing request. If motors keep spinning, press Circle now."
-                    else "Second practice request. Release both triggers."
+                    else "Second practice request. Release the controls."
                 LandStep.SINGLE -> "Landing request" to if (live)
-                    "${result.landCause?.label ?: "Landing"}. Release both triggers. Watch all four motors from a distance."
-                    else "Release both triggers to finish practice."
+                    "${result.landCause?.label ?: "Landing"}. Release the controls. Watch all four motors from a distance."
+                    else "Release the controls to finish practice."
             }
             Phase.VERIFY -> "Check all four motors" to if (sample.raw.centered())
                 "Still spinning? Press Circle now. Only confirm if every motor has stopped."
-                else "Release both triggers and sticks. If any motor is spinning, press Circle now."
+                else "Release the controls. If any motor is spinning, press Circle now."
             Phase.STANDBY -> "Between runs" to
-                "If the light stays solid, move the right stick halfway and release for another run. Wait for the R2 prompt. If blinking, end the session."
-            Phase.SETTLE -> "Finishing practice" to "Keep both triggers released."
+                "If the light stays solid, move the right stick halfway and release. Wait for the Triangle prompt. If blinking, end the session."
+            Phase.SETTLE -> "Finishing practice" to "Keep the controls released."
             Phase.STOP, Phase.DONE -> if (live) (if (session?.triggers?.stopAttempted == true || cancelling && session?.triggers?.requested == true) "Emergency stop" else "Ending test") to "Keep clear. Check the motors and disconnect power."
-                else "Practice complete" to "Release both triggers to practice again."
+                else "Practice complete" to "Release the controls to practice again."
         }
         title.text = if (end) headline else pair.first
         hint.text = if (end) summary else pair.second
@@ -371,17 +390,17 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
             end -> light
             live && phase == Phase.STOP -> red
             phase == Phase.START -> blue
-            phase == Phase.ACTIVE || phase == Phase.HOLD_L2 || phase == Phase.STANDBY -> mint
+            phase == Phase.ACTIVE || phase == Phase.STANDBY -> mint
             else -> light
         })
-        val timed = live && phase in listOf(Phase.START,Phase.ACTIVE,Phase.HOLD_L2,Phase.LAND,Phase.VERIFY)
+        val timed = live && phase in listOf(Phase.START,Phase.ACTIVE,Phase.LAND,Phase.VERIFY)
         deadline.visibility = if (timed) View.VISIBLE else View.GONE
         if (timed) {
             val tenths = (result.remainingMs+99)/100
             val timer = if (phase == Phase.VERIFY || phase == Phase.LAND) "Backup stop in " else "Landing timer   "
             deadline.text = "$timer${tenths/10}.${tenths%10} s"
         }
-        val setup = phase in listOf(Phase.CHECK_STICK,Phase.RECENTER,Phase.CENTER,Phase.READY,Phase.HOLD_R2)
+        val setup = phase in listOf(Phase.CHECK_STICK,Phase.RECENTER,Phase.CENTER,Phase.READY,Phase.HOLD_TRIANGLE)
         val run = session?.triggers
         val pic = session?.picture?.get()
         val age = if (pic == null) -1L else SystemClock.elapsedRealtime() - pic.whenMs
@@ -401,8 +420,15 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         stationary.isEnabled = fresh && sample.raw.centered() && phase == Phase.VERIFY
         stationary.alpha = if (stationary.isEnabled) 1f else .44f
         finishLink.visibility = if (live && phase == Phase.STANDBY) View.VISIBLE else View.GONE
+        val delta = (if (tuning.swapVertical) result.channels.c else result.channels.b) - 128
+        val vertical = when {
+            delta > 0 -> "Up   $delta / 12"
+            delta < 0 -> "Down   ${-delta} / 12"
+            else -> "Centered"
+        }
         detail.text = when {
             end -> report
+            phase == Phase.ACTIVE -> if (live) "Run ${result.round}   ·   $vertical" else "Practice   ·   $vertical"
             live && phase == Phase.CAMERA -> "Camera timeout in $count s"
             live && phase == Phase.STANDBY -> "Run ${result.round} checked by you   ·   Idle limit $count s"
             live && phase == Phase.VERIFY -> "Run ${result.round}   ·   ${result.landCause?.label ?: "Landing"}"
@@ -415,7 +441,16 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         connected.text = physical()?.name ?: "Waiting for DualSense"
         l2.progress = (sample.raw.l2*1000).toInt()
         r2.progress = (sample.raw.r2*1000).toInt()
-        progress.visibility = if (!end && phase in listOf(Phase.CAMERA,Phase.NEUTRAL,Phase.HOLD_R2,Phase.START,Phase.HOLD_L2,Phase.LAND)) View.VISIBLE else View.GONE
+        fun showKey(key: TextView, down: Boolean, color: Int) {
+            if (key.tag == down) return
+            key.tag = down
+            key.setTextColor(if (down) bg else color)
+            key.background = box(if (down) color else edge)
+        }
+        showKey(triangle,sample.raw.triangleAt >= 0,mint)
+        showKey(cross,sample.raw.crossHeld,blue)
+        showKey(circle,SystemClock.uptimeMillis() < circleUntil,red)
+        progress.visibility = if (!end && phase in listOf(Phase.CAMERA,Phase.NEUTRAL,Phase.HOLD_TRIANGLE,Phase.START,Phase.LAND)) View.VISIBLE else View.GONE
         progress.progress = (result.progress*1000).toInt()
         instructions.visibility = if (live || end) View.GONE else View.VISIBLE
         val img = pic?.takeIf { fresh }
@@ -444,7 +479,11 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
             return true
         }
         id = device.id
-        val pad = AndroidPad.read(event,device,sample.raw)
+        val previous = sample.raw
+        val axes = AndroidPad.read(event,device,previous)
+        // Any deflection cancels a pending launch, even between sender ticks.
+        val pad = axes.copy(triangleAt=if (axes.axesCentered()) previous.triangleAt else -1L,
+            crossAt=previous.crossAt,crossHeld=previous.crossHeld)
         if (pad.centered()) sawCenter = true
         sample = Sample(pad,event.eventTime)
         link?.sample?.set(sample)
@@ -453,9 +492,41 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.isFromSource(InputDevice.SOURCE_GAMEPAD) || event.isFromSource(InputDevice.SOURCE_JOYSTICK)) {
-            if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_BUTTON_B) {
-                if (link != null) abort("Circle pressed") else if (hasWindowFocus()) finish()
+            val down = event.action == KeyEvent.ACTION_DOWN
+            if (down && event.keyCode == KeyEvent.KEYCODE_BUTTON_B) {
+                // Never restrict emergency stop to a particular input device.
+                if (link != null) abort("Circle pressed")
+                else if (hasWindowFocus() && summary == null && event.repeatCount == 0) {
+                    pending = false
+                    circleUntil = SystemClock.uptimeMillis() + 450L
+                    practice = TriggerCycle(tuning,practiceOnly=true)
+                    result = TriggerOutput(Phase.WAITING)
+                    sample = sample.copy(raw=sample.raw.copy(triangleAt=-1L,crossAt=-1L,crossHeld=false))
+                    render()
+                }
+                return true
             }
+            if (!visible || !hasWindowFocus() || pending || cancelling || summary != null ||
+                event.deviceId != id || physical() == null || (!down && event.action != KeyEvent.ACTION_UP)) return true
+            if (down && (event.repeatCount != 0 || event.isCanceled ||
+                    SystemClock.uptimeMillis()-event.eventTime !in 0L..140L)) return true
+            val pad = sample.raw
+            val next = when (event.keyCode) {
+                KeyEvent.KEYCODE_BUTTON_Y -> when {
+                    !down -> pad.copy(triangleAt=-1L)
+                    result.phase != Phase.READY || !pad.centered() -> return true
+                    else -> pad.copy(triangleAt=event.eventTime)
+                }
+                KeyEvent.KEYCODE_BUTTON_A -> when {
+                    !down -> pad.copy(crossHeld=false)
+                    pad.crossHeld -> return true
+                    else -> pad.copy(triangleAt=-1L,crossAt=event.eventTime,crossHeld=true)
+                }
+                else -> return true
+            }
+            // A key press must never make an old analog sample look fresh.
+            sample = sample.copy(raw=next)
+            link?.sample?.set(sample)
             return true
         }
         return super.dispatchKeyEvent(event)
@@ -470,6 +541,11 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus && link != null) abort()
+        else if (!hasFocus && summary == null && practice.phase != Phase.READY) {
+            sample = sample.copy(raw=sample.raw.copy(triangleAt=-1L,crossAt=-1L,crossHeld=false))
+            practice = TriggerCycle(tuning,practiceOnly=true)
+            result = TriggerOutput(Phase.WAITING)
+        }
     }
     override fun onPause() {
         visible = false

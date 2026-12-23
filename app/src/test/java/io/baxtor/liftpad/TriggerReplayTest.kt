@@ -3,7 +3,7 @@ package io.baxtor.liftpad
 import org.junit.Assert.*
 import org.junit.Test
 
-/** Synthetic controller events and small timing variations based on the reports.
+/** Synthetic inputs preserve historical action timing with Triangle and Cross in place of trigger holds.
  * These do not estimate what the pilot saw, or whether a motor responded. No I/O. */
 class TriggerReplayTest {
     private fun rehearse(first: Long, stick: Long, launch: Long? = null, manual: Boolean = false): TriggerSession {
@@ -29,8 +29,8 @@ class TriggerReplayTest {
         },{true},{it>=first},{true},{
             val pad = when {
                 now-first in (stick-240) until stick -> Pad(rightX=.7f)
-                start!=null && now in start-600..start+350 -> Pad(r2=1f)
-                down!=null && now in down..down+1000 -> Pad(l2=1f)
+                start!=null && now in start-600..start+350 -> Pad(triangleAt=start-600)
+                down!=null && now in down+600..down+1000 -> Pad(crossAt=down+600,crossHeld=true)
                 else -> Pad()
             }
             Sample(pad,now)
@@ -53,7 +53,7 @@ class TriggerReplayTest {
         val session = rehearse(9030,11560)
         val report = session.log.summary(265)
         assertEquals("No takeoff sent",session.log.headline())
-        assertEquals("Setup ended without a full R2 hold",session.reason)
+        assertEquals("Setup ended without a full Triangle hold",session.reason)
         assertFalse(session.requested)
         assertFalse("LED" in report || "steady" in report)
         for (s in listOf("Controls  750","Neutral packets  750","Stick centered  11.56 s",
@@ -63,13 +63,13 @@ class TriggerReplayTest {
     @Test fun thirdReportManualLandAndLaterStop() {
         val session = rehearse(7060,15840,18040,true)
         val report = session.log.summary(254)
-        assertEquals("L2 requested landing",session.log.headline())
+        assertEquals("Cross requested landing",session.log.headline())
         // Both actions now cap each burst at 25 even when the next tick comes slightly early.
         for (s in listOf("Land +3.96 s","Stop +5.84 s","Controls  621","Neutral before launch  451",
             "Takeoff  25","Land  25","Stop  24","Mismatches  0")) assertTrue(report, s in report)
     }
 
-    @Test fun l2ReleaseInFirstBurstReproducesTheUnconfirmed050Report() {
+    @Test fun crossReleaseInFirstBurstReproducesTheUnconfirmed050Report() {
         val run = TriggerSession(Tuning())
         run.log.record(0,7070,7080,Wire.hello())
         val frames = mutableListOf<ByteArray>()
@@ -86,8 +86,8 @@ class TriggerReplayTest {
         },{false},{true},{it >= 520L},{true},{
             Sample(when (now) {
                 in 14480L until 14720L -> Pad(rightX=.7f)
-                in 15920L..16900L -> Pad(r2=1f)
-                in 18960L..19800L -> Pad(l2=1f)
+                in 15920L..16900L -> Pad(triangleAt=15920)
+                in 19560L..19800L -> Pad(crossAt=19560,crossHeld=true)
                 else -> Pad()
             },now)
         },{
@@ -128,8 +128,10 @@ class TriggerReplayTest {
             },{now >= second+7240},{true},{it>=520},{true},{
                 Sample(when(now) {
                     in 14720L until 14960L, in 33760L until 34000L -> Pad(rightX=.7f)
-                    in first-600..first+240, in second-600..second+240 -> Pad(r2=1f)
-                    in first+3680..first+5800, in second+2640..second+5080 -> Pad(l2=1f)
+                    in first-600..first+240 -> Pad(triangleAt=first-600)
+                    in second-600..second+240 -> Pad(triangleAt=second-600)
+                    in first+4280..first+5800 -> Pad(crossAt=first+4280,crossHeld=true)
+                    in second+3240..second+5080 -> Pad(crossAt=second+3240,crossHeld=true)
                     else -> Pad()
                 },now)
             },{
@@ -139,8 +141,8 @@ class TriggerReplayTest {
             val report=run.log.summary(348)
             assertEquals(2,report.lines().count { it=="Takeoff 25    ·    Land 25 + 25    ·    Lift 0" })
             assertTrue(report,"Land to check  3.32 s" in report)
-            assertTrue(report,"Run 2   ·   Unconfirmed   ·   L2 hold" in report)
-            for (s in listOf("1 / 2","L2 hold +4.28 s","Checked +7.60 s","Land +3.24 s",
+            assertTrue(report,"Run 2   ·   Unconfirmed   ·   Cross" in report)
+            for (s in listOf("1 / 2","Cross +4.28 s","Checked +7.60 s","Land +3.24 s",
                 "Stop +7.24 s","Land to stop  4.00 s","Startup to stick  14.96 s",
                 "Neutral before launch  402","Controls  1063","Takeoff  50","Land  100",
                 "Stop  24","Longest gap  45 ms","Mismatches  0")) assertTrue(report,s in report)
@@ -159,13 +161,13 @@ class TriggerReplayTest {
         }
     }
 
-    @Test fun practiceWaitsForL2AndLiveClockStartsAtFirstRequest() {
+    @Test fun practiceWaitsForCrossAndLiveClockStartsAtFirstRequest() {
         for (offline in listOf(true,false)) {
             val cycle = TriggerCycle(Tuning(),practiceOnly=offline)
             cycle.next(0, Sample(Pad(),0))
-            val r2 = Sample(Pad(r2=1f),100)
-            cycle.next(100,r2)
-            val start = cycle.next(700,r2)
+            val triangle = Sample(Pad(triangleAt=100),100)
+            cycle.next(100,triangle)
+            val start = cycle.next(700,triangle)
             assertEquals(Phase.START,start.phase)
             assertEquals(if (offline) 0L else 6000L,start.remainingMs)
             val rest = Sample(Pad(),900)
@@ -174,8 +176,8 @@ class TriggerReplayTest {
             if (offline) {
                 assertEquals(Phase.ACTIVE,cycle.next(60000,rest).phase)
                 val l2 = Sample(Pad(l2=1f),61000)
-                assertEquals(Phase.HOLD_L2,cycle.next(61000,l2).phase)
-                assertEquals(LandCause.L2,cycle.next(61600,l2).landCause)
+                assertEquals(Phase.ACTIVE,cycle.next(61000,l2).phase)
+                assertEquals(LandCause.CROSS,cycle.next(61600,Sample(Pad(crossAt=61590),61000)).landCause)
             } else assertEquals(LandCause.TIMER,cycle.next(6700,rest).landCause)
         }
     }

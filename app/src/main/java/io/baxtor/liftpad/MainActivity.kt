@@ -133,7 +133,7 @@ class MainActivity : Activity(), InputManager.InputDeviceListener {
                 .putExtra("device",padId ?: -1))
         }.apply {
             textSize = 14f
-            contentDescription = "Triggers. Practice or test R2 and L2"
+            contentDescription = "Triggers. Practice Triangle, Cross, Circle and vertical movement"
         }
         controllerRow.addView(triggerButton,dp(116),dp(if (compact) 36 else 44))
         inputCard.addView(controllerRow,fill())

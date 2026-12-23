@@ -8,11 +8,11 @@ class TriggerTest {
     private val down = Pad(l2=1f)
     private val neutral = Pad()
     private val center = Sample(neutral,0)
-    private val take = Sample(up,100)
+    private val take = Sample(Pad(triangleAt=100),0)
     private fun started(swap: Boolean = false): TriggerCycle {
         val c = TriggerCycle(Tuning(swapVertical=swap))
         assertEquals(Phase.READY,c.next(0,center).phase)
-        assertEquals(Phase.HOLD_R2,c.next(100,take).phase)
+        assertEquals(Phase.HOLD_TRIANGLE,c.next(100,take).phase)
         assertEquals(MotorCommand.NONE,c.next(699,take).command)
         assertEquals(MotorCommand.TAKEOFF,c.next(700,take).command)
         return c
@@ -34,14 +34,14 @@ class TriggerTest {
     @Test fun cannotStartFromCachedInputStalePressOrLostVideo() {
         val c=TriggerCycle(Tuning())
         for (t in 0L..3000L step 40)
-            assertEquals(MotorCommand.NONE,c.next(t,Sample(up,t),t>1000).command)
+            assertEquals(MotorCommand.NONE,c.next(t,Sample(Pad(triangleAt=0),t),t>1000).command)
         c.next(3100,Sample(neutral,3100))
-        assertEquals(Phase.CENTER,c.next(3500,Sample(up,3150)).phase)
+        assertEquals(Phase.CENTER,c.next(3500,Sample(Pad(triangleAt=3150),3150)).phase)
         c.next(3600,Sample(neutral,3600))
-        c.next(3700,Sample(up,3700))
-        c.next(4220,Sample(up,4220),false)
-        assertEquals(Phase.CENTER,c.next(4400,Sample(up,4400)).phase)
-        assertEquals(MotorCommand.NONE,c.next(6000,Sample(up,6000)).command)
+        c.next(3700,Sample(Pad(triangleAt=3700),3700))
+        c.next(4220,Sample(Pad(triangleAt=3700),4220),false)
+        assertEquals(Phase.CENTER,c.next(4400,Sample(Pad(triangleAt=3700),4400)).phase)
+        assertEquals(MotorCommand.NONE,c.next(6000,Sample(Pad(triangleAt=3700),6000)).command)
     }
     @Test fun opposingTriggersStickDriftAndEarlyReleaseCancelHold() {
         for (p in listOf(Pad(l2=1f,r2=1f),Pad(leftX=.25f,r2=1f),Pad(r2=.5f),
@@ -49,8 +49,8 @@ class TriggerTest {
             val c=TriggerCycle(Tuning())
             c.next(0,center)
             c.next(100,take)
-            assertEquals(MotorCommand.NONE,c.next(650,Sample(p,650)).command)
-            assertEquals(MotorCommand.NONE,c.next(700,Sample(up,700)).command)
+            assertEquals(MotorCommand.NONE,c.next(650,Sample(if (p==neutral) p else p.copy(triangleAt=100),650)).command)
+            assertEquals(MotorCommand.NONE,c.next(700,take).command)
         }
     }
     @Test fun proportionalInputRequiresReleaseAndIsLimitedToOneChannel() {
@@ -68,12 +68,12 @@ class TriggerTest {
             val full=c.next(1900,Sample(up,1900)).channels
             assertEquals(if(swap) Channels(c=140) else Channels(b=140),full)
             assertEquals(Channels(),c.next(2300,Sample(up,1900)).channels)
-            val descend=c.next(2400,Sample(Pad(l2=.6f),2400)).channels
+            val descend=c.next(2400,Sample(Pad(l2=1f),2400)).channels
             assertEquals(if(swap) Channels(c=116) else Channels(b=116),descend)
             assertEquals(Channels(),c.next(2500,Sample(neutral,2500)).channels)
         }
     }
-    @Test fun spareTicksStayCenteredAndAllowAnImmediateL2OrStop() {
+    @Test fun spareTicksStayCenteredAndAllowAnImmediateCrossOrStop() {
         for (exit in listOf("partial","land","stop")) {
             val c = started()
             for (t in 740L..1660L step 40)
@@ -87,35 +87,82 @@ class TriggerTest {
                     assertTrue(c.next(1710,Sample(Pad(l2=.65f),1710)).channels.b < 128)
                 }
                 "land" -> {
-                    assertEquals(Phase.HOLD_L2,c.next(1693,Sample(down,1693)).phase)
-                    assertEquals(MotorCommand.LAND,c.next(2293,Sample(down,2293)).command)
+                    assertEquals(MotorCommand.LAND,c.next(1693,Sample(Pad(crossAt=1692),1660)).command)
                 }
                 "stop" -> assertEquals(MotorCommand.STOP,c.next(1693,center,false).command)
             }
         }
     }
 
-    @Test fun earlyL2CancelsTakeoffAndCannotRetriggerIt() {
+    @Test fun quickCrossTapOverridesTakeoffEvenWithTheTriggerHeld() {
         val c = started()
-        assertEquals(Phase.HOLD_L2,c.next(810,Sample(down,810)).phase)
-        assertEquals(Phase.ACTIVE,c.next(900,Sample(neutral,900)).phase)
-        assertEquals(MotorCommand.NONE,c.next(910,Sample(up,910)).command)
-        c.next(1010,Sample(down,1010))
-        assertEquals(MotorCommand.LAND,c.next(1610,Sample(down,1010)).command)
-        assertEquals(Phase.VERIFY,c.next(2610,Sample(up,2610)).phase)
+        // Both down and up occurred between two polls.
+        val tap=Sample(Pad(crossAt=792,r2=1f),780)
+        assertEquals(MotorCommand.LAND,c.next(810,tap).command)
+        assertEquals(Phase.VERIFY,c.next(1810,Sample(up,1810)).phase)
         assertEquals(MotorCommand.NONE,c.next(3410,Sample(up,3410)).command)
-        assertEquals(MotorCommand.STOP,c.next(6610,Sample(up,6610)).command)
+        assertEquals(MotorCommand.STOP,c.next(5810,Sample(up,5810)).command)
     }
 
-    @Test fun unchangedAnalogPressCanRepeatOnceWithoutNewMotionEvents() {
+    @Test fun holdingCrossRepeatsAtMostOnceAndNeverDelaysBackup() {
         val c = started()
         c.next(1800,Sample(neutral,1800))
-        val held=Sample(down,2000)
+        val held=Sample(Pad(crossAt=2000,crossHeld=true),1800)
         val outputs=(0..145).map { c.next(2000L+it*40L,held) }
         assertEquals(50,outputs.count { it.command==MotorCommand.LAND })
         assertEquals(25,outputs.count { it.landStep==LandStep.SECOND && it.command==MotorCommand.LAND })
-        assertEquals(140,outputs.indexOfFirst { it.phase==Phase.STOP })
+        assertEquals(125,outputs.indexOfFirst { it.phase==Phase.STOP })
         assertTrue(outputs.takeLast(6).all { it.command==MotorCommand.STOP })
+    }
+
+    @Test fun neitherTriggerCanStartLandOrChangeTheTimer() {
+        for (p in listOf(up,down,Pad(l2=1f,r2=1f))) {
+            val idle=TriggerCycle(Tuning())
+            idle.next(0,center)
+            val c=started()
+            c.next(1000,Sample(Pad(),1000))
+            for (t in 1700L until 6700L step 40L) {
+                assertEquals(MotorCommand.NONE,idle.next(t,Sample(p,t)).command)
+                val out=c.next(t,Sample(p,t))
+                assertEquals(Phase.ACTIVE,out.phase)
+                assertEquals(MotorCommand.NONE,out.command)
+                assertEquals(when (p) { up -> 140; down -> 116; else -> 128 },out.channels.b)
+            }
+            assertEquals(LandCause.TIMER,c.next(6700,Sample(p,6700)).landCause)
+        }
+    }
+
+    @Test fun verticalTravelUsesTheWholeRangeAndDoesNotRefreshOnButtonActivity() {
+        for (direction in listOf(-1,1)) {
+            val c=started()
+            c.next(1200,Sample(Pad(),1200))
+            val levels=(0..100).map { i ->
+                val raw=if (direction==1) Pad(r2=i/100f) else Pad(l2=i/100f)
+                val t=1700L+40*i
+                val out=c.next(t,Sample(raw,t))
+                assertEquals(MotorCommand.NONE,out.command)
+                (out.channels.b-128)*direction
+            }
+            assertEquals((0..12).toList(),levels.distinct())
+            assertTrue(levels.zipWithNext().all { (a,b)-> b>=a })
+            assertTrue(levels[50] in 1..10 && levels[95]<12)
+            assertEquals(Channels(),c.next(6100,Sample(Pad(r2=1f,triangleAt=6090),5700)).channels)
+        }
+    }
+
+    @Test fun releaseAndRepressBetweenTicksCannotFinishOldHolds() {
+        val c=TriggerCycle(Tuning())
+        c.next(0,center)
+        c.next(100,take)
+        assertEquals(Phase.CENTER,c.next(700,Sample(Pad(triangleAt=690),0)).phase)
+        assertEquals(Phase.CENTER,c.next(1300,Sample(Pad(triangleAt=690),0)).phase)
+        val active=started()
+        val out=(0..54).map {
+            val now=1800L+it*40
+            val stamp=if (it<10) 1800L else 2190L
+            active.next(now,Sample(Pad(crossAt=stamp,crossHeld=true),1000))
+        }
+        assertEquals(25,out.count { it.command == MotorCommand.LAND })
     }
 
     private class Rig {
@@ -126,7 +173,7 @@ class TriggerTest {
         // Simulate the historical first video readiness on a 40 ms polling grid.
         fun run(
             route:(Long)->Boolean={true}, video:(Long)->Boolean={it>=7060L}, ui:(Long)->Boolean={true},
-            read:(Long)->Pad={when { it in 12100L..12220L -> Pad(rightX=.65f); it<12460 -> Pad(); else -> Pad(r2=1f) }},
+            read:(Long)->Pad={when { it in 12100L..12220L -> Pad(rightX=.65f); it<12460 -> Pad(); else -> Pad(triangleAt=12460) }},
             onSend:(ByteArray)->Unit={}
         ) {
             session.run({now},{now+=it},{closed},{route(now)},video,ui,
@@ -140,11 +187,11 @@ class TriggerTest {
             r.run(read={when {
                 it in 12100L..12220L -> Pad(rightY=-.6f)
                 it<12460 -> neutral
-                manual && it in 14660L..15460L -> down
-                else -> up
+                manual && it in 15260L..15460L -> Pad(crossAt=15260,crossHeld=true)
+                else -> Pad(triangleAt=12460)
             }})
             val f=r.flags()
-            assertEquals(if(manual) LandCause.L2 else LandCause.TIMER, r.session.log.landCause)
+            assertEquals(if(manual) LandCause.CROSS else LandCause.TIMER, r.session.log.landCause)
             assertEquals(25,f.count {it==1})
             assertEquals(25,f.count {it==2})
             assertEquals(24,f.count {it==4})
@@ -192,7 +239,7 @@ class TriggerTest {
         var now = 20000L
         val session = TriggerSession(Tuning())
         session.run({now},{now+=it},{false},{true},{true},{true},
-            { if (now<32460) Sample(neutral,19500) else Sample(up,now) },
+            { if (now<32460) Sample(neutral,19500) else Sample(Pad(triangleAt=32460),now) },
             { assertEquals(0,it[10].toInt()) })
         assertFalse(session.requested)
         assertEquals(0,session.stopSends)
@@ -203,7 +250,7 @@ class TriggerTest {
         val session=TriggerSession(Tuning())
         val flags=mutableListOf<Int>()
         session.run({now},{now+=it; if(now==13260L) now+=1000L},{false},{true},{true},{true},
-            { Sample(when { now in 12100L..12220L -> Pad(rightX=.7f); now>=12460L -> up; else -> neutral },now) },{ flags.add(it[10].toInt()) })
+            { Sample(when { now in 12100L..12220L -> Pad(rightX=.7f); now>=12460L -> Pad(triangleAt=12460); else -> neutral },now) },{ flags.add(it[10].toInt()) })
         assertEquals("Timing gap",session.reason)
         assertTrue(session.takeoffSends in 1..24)
         assertEquals(List(24){4},flags.takeLast(24))
@@ -213,7 +260,7 @@ class TriggerTest {
     @Test fun cameraThenCenteredControlsAndNoQueuedLaunch() {
         val r = Rig()
         val sends = mutableListOf<Long>()
-        r.run(read = { when { it in 1000L..14800L || it>=15700L -> up; it in 15000L..15200L -> Pad(rightX=.6f); else -> neutral } },
+        r.run(read = { when { it in 1000L..14800L -> Pad(triangleAt=1000); it>=15700L -> Pad(triangleAt=15700); it in 15000L..15200L -> Pad(rightX=.6f); else -> neutral } },
             onSend = { sends.add(r.now) })
         assertEquals(7060L, sends.first())
         val first = r.flags().indexOf(1)
@@ -222,7 +269,7 @@ class TriggerTest {
         assertEquals(25,r.session.takeoffSends)
         assertEquals(24,r.session.stopSends)
         val early = Rig()
-        early.run(read = { if (it >= 11000L) up else neutral })
+        early.run(read = { if (it >= 11000L) Pad(triangleAt=11000) else neutral })
         assertFalse(early.session.requested)
         assertTrue(early.flags().all { it==0 })
     }
@@ -259,7 +306,7 @@ class TriggerTest {
                 it<11500L && mode==0 -> Pad(rightX=.9f)
                 it in 12100L..12400L && mode==1 -> Pad(rightX=.15f)
                 it in 12100L..12400L && mode==2 -> Pad(rightY=.95f,l2=.6f)
-                it >= 13200L -> up
+                it >= 13200L -> Pad(triangleAt=13200)
                 else -> neutral
             }})
             assertFalse(rig.session.requested)
@@ -276,12 +323,12 @@ class TriggerTest {
         assertTrue(r.flags().all { it==0 })
     }
 
-    @Test fun aLateLightStillRequiresReleaseAndANewR2Hold() {
+    @Test fun aLateLightStillRequiresReleaseAndANewTriangleHold() {
         val r=Rig()
         r.run(read={when{
-            it in 12800L..19000L -> up
+            it in 12800L..19000L -> Pad(triangleAt=12800)
             it in 26300L..26600L -> Pad(rightX=-.9f)
-            it in 27500L..29000L -> up
+            it in 27500L..29000L -> Pad(triangleAt=27500)
             else -> neutral
         }})
         assertTrue(r.session.log.stickCenteredAt in 26600L..26640L)
@@ -291,12 +338,12 @@ class TriggerTest {
         assertEquals(LandCause.TIMER,r.session.log.landCause)
     }
 
-    @Test fun coincidentDeadlineAndHoldAreReportedWithoutChoosingOne() {
+    @Test fun coincidentDeadlineAndCrossAreReportedWithoutChoosingOne() {
         val rig=Rig()
         rig.run(read={when{
             it in 12100L..12220L -> Pad(rightX=.6f)
-            it in 12460L..14000L -> up
-            it in 18460L..19460L -> down
+            it in 12460L..14000L -> Pad(triangleAt=12460)
+            it in 19060L..19460L -> Pad(crossAt=19060,crossHeld=true)
             else -> neutral
         }})
         assertEquals(LandCause.BOTH,rig.session.log.landCause)

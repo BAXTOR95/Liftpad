@@ -83,8 +83,8 @@ internal class TriggerSession(private val tuning: Tuning) {
                         latest.phase == Phase.NEUTRAL -> "Setup ended during centered controls"
                         latest.phase == Phase.RECENTER -> "Right stick did not return to center in time"
                         stick.centeredAt < 0 -> "No stick confirmation"
-                        latest.phase == Phase.HOLD_R2 -> "Setup ended during the R2 hold"
-                        else -> "Setup ended without a full R2 hold"
+                        latest.phase == Phase.HOLD_TRIANGLE -> "Setup ended during the Triangle hold"
+                        else -> "Setup ended without a full Triangle hold"
                     }
                     break
                 }

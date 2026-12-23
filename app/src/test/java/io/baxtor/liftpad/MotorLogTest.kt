@@ -7,7 +7,7 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 
 class MotorLogTest {
-    @Test fun sameTotalsCanComeFromEitherAnL2HoldOrTheTimer() {
+    @Test fun sameTotalsCanComeFromEitherACrossPressOrTheTimer() {
         // Two possible schedules with the same counts and an unconfirmed landing. These offsets are synthetic.
         // A few ms of scheduling jitter can add one packet to a fixed-duration phase.
         for (manual in listOf(true,false)) {
@@ -24,8 +24,8 @@ class MotorLogTest {
             },{false},{true},{it>=7060L},{true},{
                 Sample(when {
                     now in 12600L..13000L -> Pad(rightX=.7f)
-                    now in (launch-600L)..(launch+300L) -> Pad(r2=1f)
-                    manual && now in landTick-600L..landTick+200L -> Pad(l2=1f)
+                    now in (launch-600L)..(launch+300L) -> Pad(triangleAt=launch-600L)
+                    manual && now in landTick..landTick+200L -> Pad(crossAt=landTick,crossHeld=true)
                     else -> Pad()
                 },now)
             },{log.record(now,7060,7080,it)})
@@ -33,8 +33,8 @@ class MotorLogTest {
             for (s in listOf("Controls  493","Neutral before launch  194","Takeoff  25",
                 "Land  25","Land bursts  1","Stop  24","Longest gap  46 ms","Mismatches  0","7.06 s","7.76 s"))
                 assertTrue(report,report.contains(s))
-            assertEquals(if (manual) LandCause.L2 else LandCause.TIMER,log.landCause)
-            assertTrue(report,report.contains(if (manual) "L2 hold" else "6 s timer"))
+            assertEquals(if (manual) LandCause.CROSS else LandCause.TIMER,log.landCause)
+            assertTrue(report,report.contains(if (manual) "Cross" else "6 s timer"))
         }
     }
 
@@ -64,8 +64,8 @@ class MotorLogTest {
                     run.run({now},{now+=it},{false},{true},{it>=7060L},{true},{
                         Sample(when (now) {
                             in 12100L..12220L -> Pad(rightY=.65f)
-                            in 12460L..13180L -> Pad(r2=1f)
-                            in 14900L..15900L -> Pad(l2=1f)
+                            in 12460L..13180L -> Pad(triangleAt=12460L)
+                            in 15500L..15900L -> Pad(crossAt=15500L,crossHeld=true)
                             else -> Pad()
                         }, now)
                     },{
@@ -87,7 +87,7 @@ class MotorLogTest {
         assertEquals(List(24) { 4 },flags.takeLast(24))
         val report = run.log.summary(120)
         for (s in listOf("7070 / 7060  →  7080","7.06 s","6.00 s","Neutral before launch  150",
-            "Stick centered  5.20 s","L2 hold","Land +2.44 s","Stop +7.44 s",
+            "Stick centered  5.20 s","Cross","Land +2.44 s","Stop +7.44 s",
             "Takeoff  25","Land  25","Stop  24","Longest gap  40 ms","Mismatches  0","Controls  ${flags.size}"))
             assertTrue(report, report.contains(s))
     }

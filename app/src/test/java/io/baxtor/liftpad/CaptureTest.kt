@@ -100,12 +100,12 @@ class CaptureTest {
         val cycle = TriggerCycle(Tuning())
         fun step(at:Long,pad:Pad) = cycle.next(at,Sample(pad,at)).packet()
         step(0,Pad())
-        step(40,Pad(r2=1f))
-        step(640,Pad(r2=1f))
+        step(40,Pad(triangleAt=40))
+        step(640,Pad(triangleAt=40))
         step(1680,Pad())
-        step(2000,Pad(l2=1f))
+        step(2000,Pad())
         for (i in 0 until 51) {
-            val actual=step(2600L+i*Wire.PERIOD_MS,Pad(l2=1f))
+            val actual=step(2600L+i*Wire.PERIOD_MS,Pad(crossAt=2600,crossHeld=true))
             assertArrayEquals("landing packet $i",controls[528+i],actual)
         }
         assertArrayEquals(controls[579],step(4640,Pad()))

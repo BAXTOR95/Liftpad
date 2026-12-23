@@ -112,9 +112,9 @@ internal class MotorLog {
         observed >= 0 -> "Stop requested after check"
         stopTime < 0 -> "Stop send failed"
         landTime < 0 -> "Stop requested"
-        landCause == LandCause.L2 -> "L2 requested landing"
+        landCause == LandCause.CROSS -> "Cross requested landing"
         landCause == LandCause.TIMER -> "Timer requested landing"
-        landCause == LandCause.BOTH -> "L2 and timer coincided"
+        landCause == LandCause.BOTH -> "Cross and timer coincided"
         else -> "Landing requested"
     }
 

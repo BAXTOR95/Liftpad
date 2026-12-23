@@ -35,13 +35,13 @@ class RepeatSessionTest {
         }
         fun first(t:Long):Pad = when(t) {
             in 1280L..1440L -> Pad(rightX=.75f)
-            in 1600L..2480L -> Pad(r2=1f)
-            in 3560L..4400L -> Pad(l2=1f)
+            in 1600L..2480L -> Pad(triangleAt=1600)
+            in 4160L..4400L -> Pad(crossAt=4160,crossHeld=true)
             else -> Pad()
         }
         fun twice(t:Long):Pad = when(t) {
             in 7280L..7440L -> Pad(rightY=-.70f)
-            in 7600L..8440L -> Pad(r2=1f)
+            in 7600L..8440L -> Pad(triangleAt=7600)
             else -> first(t)
         }
         fun stopOnlyFrom(t:Long) {
@@ -120,16 +120,16 @@ class RepeatSessionTest {
         assertTrue(r.times(4).isEmpty())
         assertFalse(r.session.stopAttempted)
         val report=r.session.log.summary(173)
-        for (s in listOf("2 / 2","Run 1","L2 hold +1.96 s","Run 2","6 s timer +6.00 s",
+        for (s in listOf("2 / 2","Run 1","Cross +1.96 s","Run 2","6 s timer +6.00 s",
                 "Takeoff  50","Land  50","Stop  0","Mismatches  0"))
             assertTrue(report,s in report)
         assertEquals("2 runs confirmed by you",r.session.log.headline())
     }
 
-    @Test fun noConfirmationOrLateConfirmationStopsEvenIfR2WasPressed() {
+    @Test fun noConfirmationOrLateConfirmationStopsEvenIfTriangleWasPressed() {
         for (late in listOf(false,true)) {
             val r=Rig()
-            r.play(pad={ t->if(t>5100 && !late) Pad(r2=1f) else r.first(t) },tick={out->
+            r.play(pad={ t->if(t>5100 && !late) Pad(triangleAt=5100) else r.first(t) },tick={out->
                 if(now==9120L && late) assertTrue(session.respond(out))
             })
             r.stopOnlyFrom(9160L)
@@ -138,10 +138,10 @@ class RepeatSessionTest {
         }
     }
 
-    @Test fun sustainedL2AllowsOnlyOneExtraBurstWithinTheOriginalDeadline() {
+    @Test fun sustainedCrossAllowsOnlyOneExtraBurstWithinTheOriginalDeadline() {
         for (release in listOf(5240L,8000L,Long.MAX_VALUE)) {
             val r=Rig()
-            r.play(pad={ t -> if (t in 3560L until release) Pad(l2=1f) else r.first(t) })
+            r.play(pad={ t -> if (t in 4160L until release) Pad(crossAt=4160,crossHeld=true) else r.first(t) })
             assertEquals(25,r.times(1).size)
             assertEquals(List(25){4160L+it*40} + List(25){5200L+it*40},r.times(2))
             assertTrue(r.frames.single{it.first==5160L}.second.contentEquals(Wire.frame(Channels())))
@@ -156,21 +156,21 @@ class RepeatSessionTest {
 
     @Test fun releasedOrConflictingInputCannotQueueASecondLanding() {
         for (at in listOf(4240L,5160L,5200L)) for (cancel in listOf(
-            Pad(), Pad(l2=.5f), Pad(l2=1f,r2=1f), Pad(l2=1f,rightX=.8f))) {
+            Pad(), Pad(l2=.5f), Pad(crossAt=4160,crossHeld=true,r2=1f), Pad(crossAt=4160,crossHeld=true,rightX=.8f))) {
             val r=Rig()
             r.play(pad={ t -> when {
                 t==at -> cancel
-                t>=3560L -> Pad(l2=1f)
+                t>=4160L -> Pad(crossAt=4160,crossHeld=true)
                 else -> r.first(t)
             }})
             assertEquals(25,r.times(2).size)
             r.stopOnlyFrom(9160L)
         }
-        for (down in listOf(7600L,7800L,8240L)) {
+        for (down in listOf(8200L,8240L,8280L)) {
             val r=Rig()
             r.play(pad={t -> when {
                 t<3500 -> r.first(t)
-                t>=down -> Pad(l2=1f)
+                t>=down -> Pad(crossAt=down,crossHeld=true)
                 else -> Pad()
             }})
             assertEquals(25,r.times(2).size)
@@ -182,7 +182,7 @@ class RepeatSessionTest {
     @Test fun stopOrVideoLossOverridesEitherBurstAndTheSeparator() {
         for (at in listOf(5000L,5160L,5200L,5560L)) for (cut in listOf(true,false)) {
             val r=Rig()
-            r.play(pad={t-> if(t>=3560L) Pad(l2=1f) else r.first(t)},
+            r.play(pad={t-> if(t>=4160L) Pad(crossAt=4160,crossHeld=true) else r.first(t)},
                 video={ it>=200 && (cut || it<at) },
                 tick={ if(cut && now==at-40L) cancelled=true })
             assertTrue(r.times(2).all { it<at })
@@ -192,7 +192,7 @@ class RepeatSessionTest {
 
     @Test fun extraBurstStillRequiresConfirmationAndDoesNotCarryOverToTheNextRun() {
         val r=Rig()
-        r.play(pad={t -> if (t in 3560L..5400L) Pad(l2=1f) else r.twice(t) },tick={out->
+        r.play(pad={t -> if (t in 4160L..5400L) Pad(crossAt=4160,crossHeld=true) else r.twice(t) },tick={out->
             when (now) {
                 5160L, 5640L -> assertFalse(session.respond(out))
                 6440L, 15640L -> {
@@ -218,13 +218,13 @@ class RepeatSessionTest {
             val r=Rig()
             r.play(pad={t->when{
                 t<6000 -> r.first(t)
-                mode==0 -> Pad(r2=1f)
+                mode==0 -> Pad(triangleAt=6000)
                 mode==1 && t<6400 -> Pad(leftX=1f)
                 mode==2 && t<6400 -> Pad(rightX=.8f,r2=.4f)
                 mode==3 && t<6400 -> Pad(rightX=.8f)
                 t<6640 -> Pad()
                 mode==3 -> Pad()
-                else -> Pad(r2=1f)
+                else -> Pad(triangleAt=6640)
             }},tick={out->if(now==5640L) assertTrue(session.respond(out))})
             assertEquals(1,r.session.confirmed)
             assertEquals(25,r.times(1).size)

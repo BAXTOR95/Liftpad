@@ -1,17 +1,15 @@
 package io.baxtor.liftpad
 
-import kotlin.math.abs
-
 /** One discrete action per frame. The existing stick encoder always has a zero action byte.
  * The action bytes match the labeled RCFPVPro capture. Physical response is unverified. */
 internal enum class MotorCommand(val code: Int) {
     NONE(0), TAKEOFF(1), LAND(2), STOP(4)
 }
 
-internal enum class Phase { WAITING, CAMERA, NEUTRAL, CHECK_STICK, RECENTER, CENTER, READY, HOLD_R2, START, ACTIVE, HOLD_L2, LAND, SETTLE, VERIFY, STANDBY, STOP, DONE }
+internal enum class Phase { WAITING, CAMERA, NEUTRAL, CHECK_STICK, RECENTER, CENTER, READY, HOLD_TRIANGLE, START, ACTIVE, LAND, SETTLE, VERIFY, STANDBY, STOP, DONE }
 
 internal enum class LandCause(val label: String) {
-    L2("L2 hold"), TIMER("6 s timer"), BOTH("L2 and timer together")
+    CROSS("Cross"), TIMER("6 s timer"), BOTH("Cross and timer together")
 }
 
 internal enum class LandStep { SINGLE, HOLD_FOR_SECOND, SECOND }
@@ -45,7 +43,6 @@ internal class TriggerCycle(private val tuning: Tuning, private val practiceOnly
         const val SETTLE = 800L // Offline animation only
         const val BACKUP_MS = 5000L // From the first landing request, including both bursts.
         private const val BURST_PACKETS = 25
-        private const val FULL = .85f
         private const val RELEASED = .05f
     }
     var phase = Phase.WAITING
@@ -54,7 +51,7 @@ internal class TriggerCycle(private val tuning: Tuning, private val practiceOnly
     private var started = -1L
     private var last = -1L
     private var released = false
-    private var lowering = -1L
+    private var landingPress = -1L
     private var lastNeutral = -1L
     private var holding = -1L
     private var landCause: LandCause? = null
@@ -81,12 +78,11 @@ internal class TriggerCycle(private val tuning: Tuning, private val practiceOnly
             return command(now,MotorCommand.STOP)
         }
         if (phase == Phase.LAND) {
-            // A release, combined input or expired event permanently cancels the option.
-            // A steady Android trigger may report only its initial press.
+            // Only the original, uninterrupted Cross press can request a second burst.
             val pad = s.raw
-            if (step == LandStep.HOLD_FOR_SECOND && (pad.l2 < FULL || pad.r2 > RELEASED ||
-                    !pad.copy(l2=0f).centered() || now - s.lastEvent !in 0L..1800L ||
-                    now - firstLand > 1200L)) step = LandStep.SINGLE
+            if (step == LandStep.HOLD_FOR_SECOND && (!pad.crossHeld || pad.crossAt != landingPress ||
+                    !pad.axesCentered() || pad.triangleAt >= 0 || now - firstLand > 1200L))
+                step = LandStep.SINGLE
             if (separated && step == LandStep.HOLD_FOR_SECOND) {
                 step = LandStep.SECOND
                 since = now
@@ -119,45 +115,33 @@ internal class TriggerCycle(private val tuning: Tuning, private val practiceOnly
             pad.leftX in -1f..1f && pad.leftY in -1f..1f &&
             pad.rightX in -1f..1f && pad.rightY in -1f..1f
         if (started < 0) {
-            val centered = valid && pad.centered()
-            val straight = valid && abs(pad.leftX) < .1f && abs(pad.leftY) < .1f &&
-                abs(pad.rightX) < .1f && abs(pad.rightY) < .1f && pad.l2 <= RELEASED
-            if (!ready || !straight) {
+            val press = pad.triangleAt
+            if (!ready || !valid || !pad.axesCentered() || pad.crossHeld) {
                 lastNeutral = -1
                 holding = -1
                 enter(if (ready) Phase.CENTER else Phase.WAITING, now)
                 return TriggerOutput(phase)
             }
-            if (centered) {
+            if (press < 0) {
                 lastNeutral = now
                 holding = -1
-                enter(Phase.READY, now)
+                enter(Phase.READY,now)
                 return TriggerOutput(phase)
             }
-            // A pull that began before the link became ready cannot start the motors.
-            if (lastNeutral < 0 || s.lastEvent <= lastNeutral || s.lastEvent < 0 ||
-                age !in 0L..780L || (holding < 0 && now - lastNeutral > 1600)) {
+            // Only accept a fresh Triangle edge after a centered ready tick.
+            // A release and re-press between samples cannot continue a hold.
+            if (lastNeutral < 0 || press <= lastNeutral || now-press !in 0L..780L ||
+                (holding < 0 && now-press > 160L) || (holding >= 0 && holding != press)) {
                 lastNeutral = -1
                 holding = -1
-                enter(Phase.CENTER, now)
-                return TriggerOutput(phase)
-            }
-            if (pad.r2 < FULL) {
-                if (holding >= 0) lastNeutral = -1
-                holding = -1
-                enter(if (lastNeutral < 0) Phase.CENTER else Phase.READY, now)
+                enter(Phase.CENTER,now)
                 return TriggerOutput(phase)
             }
             if (holding < 0) {
-                if (age > 160L) {
-                    lastNeutral = -1
-                    enter(Phase.CENTER, now)
-                    return TriggerOutput(phase)
-                }
-                holding = now
-                enter(Phase.HOLD_R2, now)
+                holding = press
+                enter(Phase.HOLD_TRIANGLE,now)
             }
-            if (now - holding < HOLD) return TriggerOutput(phase, progress = (now-holding)/HOLD.toFloat())
+            if (now-since < HOLD) return TriggerOutput(phase,progress=(now-since)/HOLD.toFloat())
             started = now
             enter(Phase.START, now)
         }
@@ -170,24 +154,24 @@ internal class TriggerCycle(private val tuning: Tuning, private val practiceOnly
         if (phase == Phase.STOP) return command(now, MotorCommand.STOP)
         if (phase == Phase.SETTLE) return TriggerOutput(phase)
 
-        val left = pad.l2 >= FULL && pad.r2 <= RELEASED && s.lastEvent > started
-        if (!left) lowering = -1
-        if (left && lowering < 0) lowering = now
+        // Retain quick taps between two sends. Landing also overrides an
+        // unfinished takeoff burst or a trigger that has not been released.
+        val cross = pad.crossAt > started && now-pad.crossAt in 0L..160L
         val timer = !practiceOnly && now - started >= ACTIVE_LIMIT
-        val held = lowering >= 0 && now - lowering >= HOLD
-        if (timer || held) {
+        if (timer || cross) {
             landCause = when {
-                timer && held -> LandCause.BOTH
-                held -> LandCause.L2
+                timer && cross -> LandCause.BOTH
+                cross -> LandCause.CROSS
                 else -> LandCause.TIMER
             }
             firstLand = now
-            if (landCause == LandCause.L2) step = LandStep.HOLD_FOR_SECOND
+            landingPress = pad.crossAt
+            if (landCause == LandCause.CROSS) step = LandStep.HOLD_FOR_SECOND
             enter(Phase.LAND, now)
             return landing(now,s)
         }
-        if (pad.r2 <= RELEASED && s.lastEvent > started) released = true
-        if (phase == Phase.START && now - started < ACTION && !left) {
+        if (pad.triangleAt < 0 && pad.r2 <= RELEASED && pad.l2 <= RELEASED) released = true
+        if (phase == Phase.START && now - started < ACTION) {
             // A late first tick can put a 26th send just inside one second. Keep
             // any spare ticks centered without opening the analog input gate early.
             if (takeoffCount < BURST_PACKETS) {
@@ -196,12 +180,16 @@ internal class TriggerCycle(private val tuning: Tuning, private val practiceOnly
             }
             return TriggerOutput(phase,progress=1f,remainingMs=timeLeft(now))
         }
-        enter(if (left) Phase.HOLD_L2 else Phase.ACTIVE, now)
-        // The launch squeeze cannot also give a climb command. No lateral or yaw output.
-        val lift = if (released && age in 0L..399L && !left && !(pad.l2 > RELEASED && pad.r2 > RELEASED))
-            Mixer.map(pad,tuning).lift else 0f
-        val ch = Motion(0f,0f,0f,lift).encode(tuning.swapVertical,limit=12)
-        return TriggerOutput(phase,channels=ch,progress=if (left) (now-lowering)/HOLD.toFloat() else 0f,
-            remainingMs=timeLeft(now))
+        enter(Phase.ACTIVE, now)
+        // Offline practice can display a steady squeeze indefinitely. Keep
+        // the live motion watchdog independent of all button activity.
+        val recent = age >= 0 && (practiceOnly || age < 400L)
+        val lift = if (released && recent && s.lastEvent > started &&
+            !(pad.l2 > RELEASED && pad.r2 > RELEASED)) Mixer.map(pad,tuning).lift else 0f
+        // Spread the default 30% travel over all 12 bench steps instead of
+        // saturating the channel before the trigger reaches halfway.
+        val scaled = lift * (12f / (127f * .30f))
+        val ch = Motion(0f,0f,0f,scaled).encode(tuning.swapVertical,limit=12)
+        return TriggerOutput(phase,channels=ch,remainingMs=timeLeft(now))
     }
 }

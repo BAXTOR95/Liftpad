@@ -8,9 +8,12 @@ import kotlin.math.sign
 data class Pad(
     val leftX: Float = 0f, val leftY: Float = 0f,
     val rightX: Float = 0f, val rightY: Float = 0f,
-    val l2: Float = 0f, val r2: Float = 0f
+    val l2: Float = 0f, val r2: Float = 0f,
+    // Uptime of the original key down. Axis updates never refresh button edges.
+    val triangleAt: Long = -1L, val crossAt: Long = -1L, val crossHeld: Boolean = false
 ) {
-    fun centered() = listOf(leftX, leftY, rightX, rightY).all { abs(it) < .10f } &&
+    fun centered() = axesCentered() && triangleAt < 0 && !crossHeld
+    fun axesCentered() = listOf(leftX, leftY, rightX, rightY).all { abs(it) < .10f } &&
         l2 in 0f..0.05f && r2 in 0f..0.05f
 }
 

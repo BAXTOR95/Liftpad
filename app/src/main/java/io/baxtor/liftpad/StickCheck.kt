@@ -18,13 +18,13 @@ internal class StickCheck {
         centeredAt = -1L
     }
 
-    /** Null allows evaluation of a separate fresh R2 gesture. */
+    /** Null allows evaluation of a separate fresh Triangle press. */
     fun waitPhase(now: Long, sample: Sample): Phase? {
         if (centeredAt >= 0L) return null
         if (prompted < 0L) prompted = now
         val pad = sample.raw
         val fresh = sample.lastEvent > prompted && now - sample.lastEvent in 0L..160L
-        if (pad.r2 !in 0f..0.05f || pad.l2 !in 0f..0.05f ||
+        if (pad.triangleAt >= 0 || pad.crossHeld || pad.r2 !in 0f..0.05f || pad.l2 !in 0f..0.05f ||
             abs(pad.leftX) !in 0f..<0.1f || abs(pad.leftY) !in 0f..<0.1f) {
             moved = -1L
             atRest = false
