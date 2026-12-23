@@ -1,8 +1,52 @@
-# Liftpad Lab 0.3.1
+# Liftpad Lab 0.4.0
 
-Liftpad Lab is a native Android app for testing the WiFiUFO camera connection and a DualSense control layout. The supplied APK updates **Liftpad Lab 0.3.0** or 0.2.0. These releases use the same application ID (`io.baxtor.liftpad.lab`) and signing certificate. Android should offer an update. You can leave Lab installed. Liftpad 0.1.0 is a separate app with separate tuning settings. Copy any desired values from Tune before removing 0.1.0. The new APK keeps the Lab name so you can tell the installations apart.
+Liftpad Lab is a native Android app for testing the WiFiUFO camera connection and a DualSense control layout. The supplied APK updates **Liftpad Lab 0.3.1**, 0.3.0 or 0.2.0. These releases use the same application ID (`io.baxtor.liftpad.lab`) and signing certificate. Android should offer an update. You can leave Lab installed. Liftpad 0.1.0 is a separate app with separate tuning settings. Copy any desired values from Tune before removing 0.1.0. The new APK keeps the Lab name so you can tell the installations apart.
 
 This is a debug build for offline use and bench testing with all propellers removed. Keep the drone grounded. Takeoff, landing, emergency stop and behavior after signal loss are unverified.
+
+## Triggers in 0.4.0
+
+Use **Triggers** at the top of the controller card. This opens **Practice**, which is offline. With the drone off, pair your DualSense and move a stick, then let it center. Practice works with an analog controller. A controller that only reports digital trigger buttons is unsupported here. R1 is unnecessary.
+
+| Input | Result in practice and in the optional motor test |
+| --- | --- |
+| Center the sticks and hold R2 fully for 0.6 s | One takeoff request. Releasing before the hold completes cancels the request. |
+| Release R2 after the request | Return to centered controls. The drone manages its own initial ascent. |
+| Squeeze either trigger gently | R2 requests a climb, L2 requests a descent. The test uses the selected height channel only. |
+| Hold L2 fully for 0.6 s with R2 released | Request a normal landing. The test ends with a separate motor stop request. |
+| Circle or the red stop control during a motor test | End the test early. If a takeoff transmission was attempted, send emergency stop requests. |
+
+These labels describe commands. There is no confirmation of motor state, altitude, hovering or touchdown. The supplied manual (printed page 11) describes automatic ascent to 1.5 meters for the physical controller. That behavior may differ over Wi-Fi. The camera cannot establish ground contact. Treat every real takeoff request as capable of starting the motors and launching the drone.
+
+![Offline trigger practice](docs/triggers.png)
+
+### Optional motor test with all propellers removed
+
+**This mode can start the motors. Never use it in flight.** First try Practice with the drone off. Read the [motor test safety guidance](https://docs.qgroundcontrol.com/master/en/qgc-user-guide/setup_view/motors.html).
+
+1. Disconnect the battery before removing all four propellers. Put the drone on a stable, level bench. Keep the original remote off and keep people, pets and loose objects clear. Make sure you can disconnect the battery safely without reaching over the motors. If you cannot, stay in Practice.
+2. Close RCFPVPro and PCAPdroid. Power on the drone and join its Wi-Fi. Open **Triggers**. Move a stick and release it. **Motor test** becomes available in the ready state. This separate test has two confirmations. Enabling the test starts the link. It does not request takeoff.
+3. With the link open, move a stick slightly and release it so the app gets a new centered reading. Wait for **Ready for R2**. The test needs a recent camera image and a recognized controller. It times out without takeoff after 20 seconds. If you see **Release the controls**, let go of both sticks and triggers.
+4. Hold R2 fully for 0.6 seconds, then release it. Observe from a distance. Hold L2 fully for 0.6 seconds to request normal landing. Watch whether the motors slow during the landing request or only during the subsequent stop. Circle or the on-screen red button requests an early stop. Disconnect power after the test. If the response is unexpected, stop the test and disconnect power when safe.
+5. The test permits one cycle. There is no automatic rearming. To leave the summary, move a stick and release it. A new live run requires both confirmations again.
+
+Both gestures use an 85% threshold. Small vertical requests are capped at 12 steps either side of center, time out after 400 ms without fresh motion input and cannot adjust sideways motion or yaw. The initial R2 hold cannot also request climb. During the test, lift follows the height channel selected in Tune. Channel B versus C remains unverified. The action packets themselves keep all four channels centered.
+
+The app requests landing automatically six seconds after the first takeoff request if L2 has not already done so. It sends landing for about one second, centers for 0.8 seconds, then attempts 24 stop packets at 40 ms intervals. It may stop sooner on controller removal, stale video, Wi-Fi change, activity focus loss, app stalls or transmission errors. Continued delivery cannot be guaranteed after any interruption. The stop can cut power while airborne. This is a bounded bench test. It cannot be used for a normal flight.
+
+### Evidence for the command mapping
+
+The labeled PCAPdroid recording contains 1,370 14-byte control frames over 55.30 seconds. The first control frame is about 12.01 seconds into the file. All pass the existing packet check. The last launch burst starts at 48.28 seconds and the only emergency stop burst starts at 50.66 seconds, both relative to the first control frame. The capture contains outbound commands without drone feedback.
+
+| Action field | Observed frames | How the trigger test uses it |
+| --- | ---: | --- |
+| 00 | 828 | Ordinary input or centered controls |
+| 01 | 267 | Takeoff request |
+| 02 | 241 | Landing request |
+| 03 | 10 | Overlapping requests, excluded |
+| 04 | 24 | Emergency stop request |
+
+The counts represent repeated packets. They cannot identify individual taps. All 532 single-action frames match the trigger encoder byte for byte. Separate [RCFPVPro protocol notes from Lucien Loiseau](https://marlinski.org/2026/12/13/bumblebee-toy-drones-3d-mapping.html) describe the same action fields on another 14-byte model. They give a different vertical-channel assignment. This build preserves the prior Tune choice. Physical behavior still needs verification.
 
 ## Live view
 
@@ -67,13 +111,13 @@ Open this directory in Android Studio with JDK 17, Android SDK Platform 35 and B
 
 On Windows, run `gradlew.bat :app:assembleDebug :app:testDebugUnitTest`. On macOS or Linux, run `./gradlew :app:assembleDebug :app:testDebugUnitTest`. The APK appears in `app/build/outputs/apk/debug/`. Gradle 8.11.1, AGP 8.9.2, Kotlin 2.1.10, minSdk 26, targetSdk 35. Sony lists Android 12 or newer for DualSense support.
 
-Tests use loopback UDP for the camera request and response, simulated Android views for the document picker, and synthetic image fragments. They also cover the packet format, malformed frames, independent controls, dead zones, proportional trigger mixing, bounded output, timeout and release behavior, camera fragment handling and Android UI behavior. The optional capture test reads the original PCAPdroid files from an absolute directory specified by the environment variable `LIFTPAD_CAPTURES`. The test skips if the variable is unset. Raw captures stay out of the project. To save Robolectric renders set `LIFTPAD_SCREENSHOTS` to an existing directory before running tests with `--rerun-tasks`.
+Tests use loopback UDP for the camera request and response, simulated Android views for the document picker, and synthetic image fragments. They also cover the packet format, malformed frames, independent controls, dead zones, proportional trigger mixing, bounded output, timeout and release behavior, camera fragment handling and Android UI behavior. The optional capture tests read the original PCAPdroid files from an absolute directory specified by the environment variable `LIFTPAD_CAPTURES`. These tests skip if the variable is unset. The labeled test uses PCAPdroid_22_Dec_20_07_51.pcap. Raw captures stay out of the project. To save Robolectric renders set `LIFTPAD_SCREENSHOTS` to an existing directory before running tests with `--rerun-tasks`.
 
 ## What the captures establish
 
-Both recordings contain one seven-byte startup message from UDP 7070 and a stream of 14-byte controls from UDP 7060 to 192.168.28.1 port 7080. The first control packets followed the startup request by 3.710 and 2.449 seconds respectively. During Bench test, the app targets a 40 ms interval. It selects a Wi-Fi network with an IPv4 address on 192.168.28.0/24 and gateway 192.168.28.1, then binds each socket to that network and address. It does not request location or inspect SSIDs. Confirm the network by hand. The address checks alone cannot authenticate a device.
+The first two recordings each contain one seven-byte startup message from UDP 7070 and a stream of 14-byte controls from UDP 7060 to 192.168.28.1 port 7080. The first control packets followed the startup request by 3.710 and 2.449 seconds respectively. During Bench test, the app targets a 40 ms interval. It selects a Wi-Fi network with an IPv4 address on 192.168.28.0/24 and gateway 192.168.28.1, then binds each socket to that network and address. It does not request location or inspect SSIDs. Confirm the network by hand. The address checks alone cannot authenticate a device.
 
-The four bytes at zero-based offsets 6 through 9 are called A, B, C and D. All four initially centered at 128 in the ordered recording. Assuming the requested sequence, A follows right stick horizontal, B left stick vertical, C right stick vertical and D left stick horizontal in the stock app. Liftpad maps these to strafe, height, forward and turn by default. Earlier assumptions about which vertical field means height conflict with this observation. The sender never sets the action byte at offset 10. The packet XOR at offset 11 covers offsets 6 through 10.
+The four bytes at zero-based offsets 6 through 9 are called A, B, C and D. All four initially centered at 128 in the ordered recording. Assuming the requested sequence, A follows right stick horizontal, B left stick vertical, C right stick vertical and D left stick horizontal in the stock app. Liftpad maps these to strafe, height, forward and turn by default. Earlier assumptions about which vertical field means height conflict with this observation. The original Bench test always keeps the action byte at offset 10 clear. The separately confirmed motor test uses the actions documented above. The packet XOR at offset 11 covers offsets 6 through 10.
 
 | Capture | Control frames | Checksum exceptions | Ordinary frames reproduced byte for byte |
 | --- | ---: | ---: | ---: |
@@ -98,6 +142,9 @@ The private sample and signing key are excluded from this project. The optional 
 
 All production Kotlin files are under `app/src/main/java/io/baxtor/liftpad/`.
 
+* `TriggerActivity.kt` separates offline practice and the real motor test.
+* `TriggerCycle.kt` implements the input gestures, time limits and mutually exclusive command encoding.
+* `TriggerSession.kt` handles the live one-cycle test, preconditions and stop sequence.
 * `AndroidPad.kt` reads Android axes with alternate mappings for right stick and analog triggers.
 * `Controls.kt` contains the mixer, frame encoder and output gate.
 * `BenchLink.kt` owns the two Wi-Fi sockets, timer, sender and receiver threads.

@@ -1,0 +1,176 @@
+package io.baxtor.liftpad
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class TriggerTest {
+    private val up = Pad(r2=1f)
+    private val down = Pad(l2=1f)
+    private val neutral = Pad()
+    private val center = Sample(neutral,0)
+    private val take = Sample(up,100)
+    private fun started(swap: Boolean = false): TriggerCycle {
+        val c = TriggerCycle(Tuning(swapVertical=swap))
+        assertEquals(Phase.READY,c.next(0,center).phase)
+        assertEquals(Phase.HOLD_R2,c.next(100,take).phase)
+        assertEquals(MotorCommand.NONE,c.next(699,take).command)
+        assertEquals(MotorCommand.TAKEOFF,c.next(700,take).command)
+        return c
+    }
+
+    @Test fun packetVectorsAreCenteredAndExclusive() {
+        fun bytes(text:String)=text.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        for ((flag,hex) in listOf(MotorCommand.NONE to "0000",MotorCommand.TAKEOFF to "0101",
+            MotorCommand.LAND to "0202",MotorCommand.STOP to "0404")) {
+            val data = TriggerOutput(Phase.READY,flag).packet()
+            assertTrue(Wire.valid(data))
+            assertArrayEquals(bytes("cc5a0183096680808080"+hex+"9974"),data)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            TriggerOutput(Phase.START, MotorCommand.TAKEOFF,Channels(b=140)).packet()
+        }
+    }
+
+    @Test fun cannotStartFromCachedInputStalePressOrLostVideo() {
+        val c=TriggerCycle(Tuning())
+        for (t in 0L..3000L step 40)
+            assertEquals(MotorCommand.NONE,c.next(t,Sample(up,t),t>1000).command)
+        c.next(3100,Sample(neutral,3100))
+        assertEquals(Phase.CENTER,c.next(3500,Sample(up,3150)).phase)
+        c.next(3600,Sample(neutral,3600))
+        c.next(3700,Sample(up,3700))
+        c.next(4220,Sample(up,4220),false)
+        assertEquals(Phase.CENTER,c.next(4400,Sample(up,4400)).phase)
+        assertEquals(MotorCommand.NONE,c.next(6000,Sample(up,6000)).command)
+    }
+    @Test fun opposingTriggersStickDriftAndEarlyReleaseCancelHold() {
+        for (p in listOf(Pad(l2=1f,r2=1f),Pad(leftX=.25f,r2=1f),Pad(r2=.5f),
+            Pad(leftY=Float.NaN,r2=1f),Pad(r2=1.1f),Pad(l2=Float.NaN,r2=1f),neutral)) {
+            val c=TriggerCycle(Tuning())
+            c.next(0,center)
+            c.next(100,take)
+            assertEquals(MotorCommand.NONE,c.next(650,Sample(p,650)).command)
+            assertEquals(MotorCommand.NONE,c.next(700,Sample(up,700)).command)
+        }
+    }
+    @Test fun proportionalInputRequiresReleaseAndIsLimitedToOneChannel() {
+        for (swap in listOf(false,true)) {
+            val c=started(swap)
+            val held = c.next(1750,Sample(up,1750))
+            assertEquals(Channels(),held.channels)
+            assertEquals(Phase.ACTIVE,held.phase)
+            c.next(1780,Sample(neutral,1780))
+            val small=c.next(1850,Sample(Pad(leftX=1f,rightX=1f,r2=.25f),1850)).channels
+            assertEquals(128,small.a)
+            assertEquals(128,small.d)
+            assertTrue((if(swap) small.c else small.b) in 129..139)
+            assertEquals(128,if(swap) small.b else small.c)
+            val full=c.next(1900,Sample(up,1900)).channels
+            assertEquals(if(swap) Channels(c=140) else Channels(b=140),full)
+            assertEquals(Channels(),c.next(2300,Sample(up,1900)).channels)
+            val descend=c.next(2400,Sample(Pad(l2=.6f),2400)).channels
+            assertEquals(if(swap) Channels(c=116) else Channels(b=116),descend)
+            assertEquals(Channels(),c.next(2500,Sample(neutral,2500)).channels)
+        }
+    }
+    @Test fun earlyL2CancelsTakeoffAndCannotRetriggerIt() {
+        val c = started()
+        assertEquals(Phase.HOLD_L2,c.next(810,Sample(down,810)).phase)
+        assertEquals(Phase.ACTIVE,c.next(900,Sample(neutral,900)).phase)
+        assertEquals(MotorCommand.NONE,c.next(910,Sample(up,910)).command)
+        c.next(1010,Sample(down,1010))
+        assertEquals(MotorCommand.LAND,c.next(1610,Sample(down,1010)).command)
+        assertEquals(Phase.SETTLE,c.next(2610,Sample(up,2610)).phase)
+        assertEquals(MotorCommand.STOP,c.next(3410,Sample(up,3410)).command)
+        assertEquals(MotorCommand.STOP,c.next(5100,Sample(up,5100)).command)
+    }
+
+    private class Rig {
+        var now=0L
+        var closed=false
+        val data=mutableListOf<ByteArray>()
+        val session=TriggerSession(TriggerCycle(Tuning()))
+        fun run(
+            route:(Long)->Boolean={true}, video:(Long)->Boolean={true}, ui:(Long)->Boolean={true},
+            read:(Long)->Pad={if(it<1600) Pad() else Pad(r2=1f)},
+            onSend:(ByteArray)->Unit={}
+        ) {
+            session.run({now},{now+=it},{closed},{route(now)},video,ui,
+                { Sample(read(now),now) },{ data.add(it); onSend(it) })
+        }
+        fun flags()=data.map { it[10].toInt() }
+    }
+    @Test fun explicitLandOrDeadlineThenMotorStopWithNoRearming() {
+        for (manual in listOf(false,true)) {
+            val r=Rig()
+            r.run(read={when {
+                it<1600 -> neutral
+                manual && it in 3800L..4600L -> down
+                else -> up
+            }})
+            val f=r.flags()
+            assertEquals(25,f.count {it==1})
+            assertEquals(25,f.count {it==2})
+            assertEquals(24,f.count {it==4})
+            assertTrue(f.takeLast(24).all{it==4})
+            assertEquals(if(manual)4400 else 8200,f.indexOf(2)*40)
+            assertTrue(r.data.all { Wire.valid(it) && it[10].toInt() in setOf(0,1,2,4) })
+            assertEquals(Phase.DONE,r.session.latest.phase)
+            assertThrows(IllegalStateException::class.java) {r.run()}
+        }
+    }
+    @Test fun stopWinsOnDisconnectCameraLossRouteChangeAndUiTimeout() {
+        for (mode in 0..3) {
+            val r=Rig()
+            r.run(route={mode!=0 || it<2360}, video={mode!=1 || it<2360},
+                ui={mode!=2 || it<2360}, onSend={if(mode==3 && r.now>=2320) r.closed=true})
+            assertTrue(r.session.requested)
+            assertFalse(r.session.landing)
+            assertEquals(24,r.session.stopSends)
+            assertTrue(r.flags().dropWhile { it!=4 }.all { it==4 })
+        }
+    }
+    @Test fun unsentOrFailedStartCannotLeakAnotherTakeoff() {
+        val before=Rig()
+        before.run(video={false})
+        assertTrue(before.flags().all {it==0})
+        assertFalse(before.session.requested)
+        val r=Rig()
+        assertThrows(java.io.IOException::class.java) {
+            r.run(onSend={ if (it[10].toInt()!=0) throw java.io.IOException() })
+        }
+        assertEquals(1,r.flags().count{it==1})
+        assertEquals(24,r.flags().count{it==4})
+        assertEquals(0,r.session.stopSends)
+    }
+    @Test fun stopDuringHoldAndNoInputTimeoutDoNotSendActions() {
+        val r=Rig()
+        r.run(onSend={ if (r.now>=2000) r.closed=true })
+        assertTrue(r.flags().all{it==0})
+        val idle=Rig()
+        idle.run(read={neutral})
+        assertEquals(20000L,idle.now)
+        assertTrue(idle.flags().all{it==0})
+    }
+    @Test fun requiresANewNeutralReportAfterConsent() {
+        var now = 20000L
+        val session = TriggerSession(TriggerCycle(Tuning()))
+        session.run({now},{now+=it},{false},{true},{true},{true},
+            { if (now<22000) Sample(neutral,19500) else Sample(up,now) },
+            { assertEquals(0,it[10].toInt()) })
+        assertFalse(session.requested)
+        assertEquals(0,session.stopSends)
+    }
+
+    @Test fun schedulerStallTerminatesWithStopOnly() {
+        var now=0L
+        val session=TriggerSession(TriggerCycle(Tuning()))
+        val flags=mutableListOf<Int>()
+        session.run({now},{now+=it; if(now==2400L) now+=1000L},{false},{true},{true},{true},
+            { Sample(if(now>=1600L) up else neutral,now) },{ flags.add(it[10].toInt()) })
+        assertEquals("Timing gap",session.reason)
+        assertTrue(session.takeoffSends in 1..24)
+        assertEquals(List(24){4},flags.takeLast(24))
+        assertFalse(2 in flags)
+    }
+}

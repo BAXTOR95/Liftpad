@@ -9,7 +9,8 @@ import java.nio.ByteOrder
 
 /** Optional offline regression suite. No capture files are packaged with the project. */
 class CaptureTest {
-    private fun inspect(file: File, expected: Int, bad: Int, ordinary: Int) {
+    private fun inspect(file: File, expected: Int, bad: Int, ordinary: Int): List<ByteArray> {
+        val controls = mutableListOf<ByteArray>()
         val src = ByteBuffer.wrap(file.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
         require(src.int == 0xa1b2c3d4.toInt())
         src.position(20)
@@ -41,6 +42,7 @@ class CaptureTest {
             assertEquals(Wire.DATA_PORT, port(h))
             assertEquals(14,p.size)
             frames++
+            controls.add(p)
             if (last >= 0) assertTrue(time-last in 35_000L..50_000L)
             last = time
             if (!Wire.valid(p)) {
@@ -58,7 +60,33 @@ class CaptureTest {
         assertEquals(bad,mismatches)
         assertEquals(ordinary,ordinaryValid)
         println("${file.name}: $frames frames, $ordinaryValid ordinary frames identical, $mismatches anomalies.")
+        return controls
     }
+    @Test fun labeledActions() {
+        val dir = System.getenv("LIFTPAD_CAPTURES")
+        assumeTrue(dir != null)
+        val path = File(dir,"PCAPdroid_22_Dec_20_07_51.pcap")
+        assumeTrue(path.isFile)
+        val controls = inspect(path,1370,0,828)
+        val counts = controls.groupingBy { it[10].toInt() }.eachCount()
+        assertEquals(mapOf(0 to 828, 1 to 267, 2 to 241, 3 to 10, 4 to 24),counts)
+        var single = 0
+        for (frame in controls) {
+            val cmd = MotorCommand.values().singleOrNull { it.code == frame[10].toInt() } ?: continue
+            if (cmd == MotorCommand.NONE) continue
+            assertArrayEquals(frame,TriggerOutput(Phase.READY,cmd).packet())
+            single++
+        }
+        assertEquals(532,single)
+        assertEquals(35,controls.count { frame -> (6..9).any { (frame[it].toInt() and 255)!=128 } })
+        val finalLaunch = controls.indexOfLast { it[10].toInt()==1 }
+        val finalStop = controls.indexOfFirst { it[10].toInt()==4 }
+        assertTrue(finalLaunch in 1 until finalStop)
+        assertTrue(controls.drop(finalLaunch-24).take(25).all { it[10].toInt()==1 })
+        assertTrue(controls.drop(finalStop).take(24).all { it[10].toInt()==4 })
+        println("Matched $single single-action packets. Excluded 10 overlapping requests.")
+    }
+
     @Test fun localCaptures() {
         val dir = System.getenv("LIFTPAD_CAPTURES")
         assumeTrue(dir != null)

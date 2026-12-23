@@ -37,6 +37,7 @@ class MainActivity : Activity(), InputManager.InputDeviceListener {
     private lateinit var tuneButton: Button
     private lateinit var testButton: Button
     private lateinit var cameraButton: Button
+    private lateinit var triggerButton: Button
     private lateinit var instruction: TextView
     private lateinit var rawLabel: TextView
     private lateinit var output: TextView
@@ -125,8 +126,18 @@ class MainActivity : Activity(), InputManager.InputDeviceListener {
         val left = stack()
         val right = stack()
         val inputCard = tile()
-        inputCard.caption("CONTROLLER")
-        inputCard.gap(6)
+        val controllerRow = stack(true)
+        controllerRow.addView(text("CONTROLLER",12,muted,true).apply { letterSpacing = .08f },weighted())
+        triggerButton = action("Triggers  ›",0xff183a38.toInt(),mint) {
+            if (link == null) startActivity(Intent(this, TriggerActivity::class.java)
+                .putExtra("device",padId ?: -1))
+        }.apply {
+            textSize = 14f
+            contentDescription = "Triggers. Practice or test R2 and L2"
+        }
+        controllerRow.addView(triggerButton,dp(116),dp(if (compact) 36 else 44))
+        inputCard.addView(controllerRow,fill())
+        inputCard.gap(5)
         device = text("", 16, light, true).apply { maxLines = 2 }
         inputCard.addView(device, fill())
         panel = Panel(this) { simulated ->
@@ -258,6 +269,8 @@ class MainActivity : Activity(), InputManager.InputDeviceListener {
         tuneButton.alpha = if (session == null) 1f else .4f
         testButton.text = if (session == null) "Bench test" else "Stop test"
         cameraButton.isEnabled = session == null
+        triggerButton.isEnabled = session == null
+        triggerButton.alpha = if (session == null) 1f else .35f
         cameraButton.alpha = if (session == null) 1f else .35f
         testButton.backgroundTintList = android.content.res.ColorStateList.valueOf(if (session == null) edge else amber)
         testButton.setTextColor(if (session == null) light else bg)

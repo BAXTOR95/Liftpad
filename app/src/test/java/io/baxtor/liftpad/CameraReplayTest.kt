@@ -15,7 +15,7 @@ import org.robolectric.annotation.GraphicsMode
 /** Replay the original, private ten-second sample when available. No network or image output. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [35])
+@Config(sdk = [35], shadows = [TestControllerManager::class])
 class CameraReplayTest {
     // This particular clip shows a nearly uniform wall. Large row-to-row jumps
     // signal the bands that a successful BitmapFactory decode alone misses.

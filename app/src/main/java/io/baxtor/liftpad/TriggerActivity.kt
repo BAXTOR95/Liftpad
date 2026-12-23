@@ -1,0 +1,379 @@
+package io.baxtor.liftpad
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.hardware.input.InputManager
+import android.os.*
+import android.view.*
+import android.widget.*
+import kotlin.math.roundToInt
+
+/** Practice is always local. A live test is never retained or restarted across recreation. */
+class TriggerActivity : Activity(), InputManager.InputDeviceListener {
+    private val handler = Handler(Looper.getMainLooper())
+    private val inputs by lazy { getSystemService(InputManager::class.java)!! }
+    private var id = -1
+    private var sample = Sample()
+    private var sawCenter = false
+    private var visible = false
+    private var pending = false
+    private var cancelling = false
+    private var link: BenchLink? = null
+    private lateinit var practice: TriggerCycle
+    private var summary: String? = null
+    private var result = TriggerOutput(Phase.WAITING)
+    private lateinit var badge: TextView
+    private lateinit var title: TextView
+    private lateinit var hint: TextView
+    private lateinit var detail: TextView
+    private lateinit var connected: TextView
+    private lateinit var progress: ProgressBar
+    private lateinit var l2: ProgressBar
+    private lateinit var r2: ProgressBar
+    private lateinit var back: Button
+    private lateinit var start: Button
+    private lateinit var cut: Button
+    private lateinit var monitor: ImageView
+    private lateinit var instructions: LinearLayout
+    private lateinit var scroll: ScrollView
+    private val prefs by lazy { getSharedPreferences("controls", Context.MODE_PRIVATE) }
+    private val tuning by lazy { Tuning(lift = prefs.getInt("lift",30), swapVertical = prefs.getBoolean("swap",false)) }
+    private val red = 0xffff8078.toInt()
+    private fun dp(n: Int) = (resources.displayMetrics.density * n).roundToInt()
+    private fun fill(h: Int = -2) = LinearLayout.LayoutParams(-1,if (h<0) h else dp(h))
+    private fun flex(h: Int = -2) = LinearLayout.LayoutParams(0,if (h<0) h else dp(h),1f)
+    private fun box(c: Int) = GradientDrawable().apply { setColor(c); cornerRadius = dp(15).toFloat() }
+    private fun stack(row: Boolean = false) = LinearLayout(this).apply {
+        orientation = if (row) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        if (row) gravity = Gravity.CENTER_VERTICAL
+    }
+    private fun card() = stack().apply { setPadding(dp(16),dp(15),dp(16),dp(15)); background = box(slate) }
+    private fun LinearLayout.gap(n: Int = 10) = addView(Space(context),dp(n),dp(n))
+    private fun label(s: String, size: Int = 14, color: Int = light, bold: Boolean = false) =
+        TextView(this).apply {
+            text = s; textSize = size.toFloat(); setTextColor(color)
+            if (bold) typeface = Typeface.create("sans-serif-medium",Typeface.NORMAL)
+            includeFontPadding = false; setLineSpacing(dp(3).toFloat(),1f)
+        }
+    private fun bar(c: Int) = ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply {
+        isIndeterminate = false
+        max = 1000
+        progressTintList = android.content.res.ColorStateList.valueOf(c)
+        progressBackgroundTintList = android.content.res.ColorStateList.valueOf(edge)
+    }
+    private fun button(name: String, color: Int, onClick: () -> Unit) = Button(this).apply {
+        text = name; isAllCaps = false; textSize = 15f; background = box(color)
+        setTextColor(if (color == edge) light else bg)
+        minWidth = 0; minimumWidth = 0; setPadding(dp(6),0,dp(6),0); stateListAnimator = null
+        setOnClickListener { onClick() }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        practice = TriggerCycle(tuning)
+        val existing = intent.getIntExtra("device",-1)
+        if (existing >= 0 && inputs.getInputDevice(existing) != null) id = existing
+        val root = stack().apply { setBackgroundColor(bg) }
+        @Suppress("DEPRECATION")
+        if (Build.VERSION.SDK_INT in 30..34) window.setDecorFitsSystemWindows(false)
+        if (Build.VERSION.SDK_INT >= 30) root.setOnApplyWindowInsetsListener { v, w ->
+            val e = w.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            v.setPadding(e.left,e.top,e.right,e.bottom)
+            w
+        }
+        val head = stack(true).apply { setPadding(dp(16),dp(12),dp(16),dp(12)) }
+        head.addView(ImageView(this).apply { setImageResource(R.drawable.mark) },dp(34),dp(34))
+        head.gap()
+        head.addView(label("Triggers",21,light,true),flex())
+        badge = label("PRACTICE",11,mint,true).apply {
+            setPadding(dp(11),dp(8),dp(11),dp(8)); letterSpacing = .06f
+        }
+        head.addView(badge)
+        root.addView(head,fill())
+        scroll = ScrollView(this)
+        val body = stack().apply { setPadding(dp(16),0,dp(16),dp(8)) }
+        val state = card()
+        title = label("",22,light,true)
+        hint = label("",15)
+        progress = bar(mint)
+        detail = label("",13,muted)
+        state.addView(title,fill()); state.gap(6)
+        state.addView(hint,fill()); state.gap(4)
+        state.addView(progress,fill(16)); state.gap(4)
+        state.addView(detail,fill())
+        body.addView(state,fill()); body.gap(12)
+        val control = card()
+        connected = label("",14,muted,true)
+        control.addView(connected,fill())
+        control.gap(16)
+        val row = stack(true)
+        fun axis(text: String,c: Int): ProgressBar {
+            val col = stack()
+            col.addView(label(text,15,c,true),fill())
+            col.gap(6)
+            val meter = bar(c)
+            meter.contentDescription = text
+            col.addView(meter,fill(16))
+            row.addView(col,flex())
+            return meter
+        }
+        l2 = axis("L2   Down",mint)
+        row.gap(18)
+        r2 = axis("R2   Up",blue)
+        control.addView(row,fill())
+        body.addView(control,fill()); body.gap(12)
+        instructions = card()
+        instructions.addView(label("PRACTICE GUIDE",12,muted,true))
+        instructions.gap(12)
+        fun guide(key: String, color: Int, text: String) {
+            val line = stack(true)
+            line.addView(label(key,15,color,true),dp(61),-2)
+            line.addView(label(text,14),flex())
+            instructions.addView(line,fill())
+            instructions.gap(13)
+        }
+        guide("R2",blue,"Hold fully for 0.6 s to request takeoff. Release before adjusting height.")
+        guide("R2 / L2",light,"Squeeze lightly to climb or descend. Release both to center.")
+        guide("L2",mint,"Hold fully for 0.6 s to request landing.")
+        instructions.addView(label("The test requests landing after 6 s and then sends a motor stop. One cycle per test. Circle stops the test early.",13,muted),fill())
+        body.addView(instructions,fill())
+        monitor = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            syncCameraRotation()
+            contentDescription = "Live camera during motor test"
+        }
+        body.addView(monitor,fill(230))
+        body.gap(12)
+        body.addView(label("Motor testing only. Remove all propellers with the battery disconnected. Keep clear of the motors. Never fly with this build.",14,amber),fill())
+        scroll.addView(body,ViewGroup.LayoutParams(-1,-2))
+        root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+        val actions = stack(true).apply { setPadding(dp(16),dp(8),dp(16),dp(12)) }
+        back = button("Back",edge) { if (link == null) finish() }
+        start = button("Motor test…",amber) { confirmTest() }
+        cut = button("Stop motors    •    Circle",red) { abort() }
+        actions.addView(back,dp(94),dp(52))
+        actions.addView(start,flex(52).apply { marginStart = dp(10) })
+        actions.addView(cut,flex(54))
+        root.addView(actions,fill())
+        setContentView(root)
+        render()
+    }
+
+    private fun physical() = if (id < 0) null else inputs.getInputDevice(id)?.takeIf {
+        !it.isVirtual && it.supportsSource(InputDevice.SOURCE_JOYSTICK)
+    }
+
+    private fun canStart() = link == null && visible && !pending && physical() != null &&
+        sawCenter && sample.raw.centered() && practice.phase == Phase.READY
+
+    private fun confirmTest() {
+        if (!canStart() || !hasWindowFocus()) return
+        val choose = stack().apply { setPadding(dp(22),dp(12),dp(22),dp(8)) }
+        choose.addView(label("This sends real takeoff, land and emergency stop requests. The motors may spin. The drone may ignore a stop request.",15,amber),fill())
+        choose.gap()
+        choose.addView(label("Close RCFPVPro and PCAPdroid. Keep the remote off. Use only the WiFiUFO drone on a level bench. Keep clear of the motor shafts.",14),fill())
+        fun check(s: String) = CheckBox(this).apply {
+            text = s; setTextColor(light); textSize = 14f; minHeight = dp(58)
+            choose.addView(this,fill())
+        }
+        choose.gap()
+        val props = check("I removed all four propellers with the battery disconnected.")
+        val clear = check("I am on the drone’s Wi-Fi and can safely disconnect power.")
+        val selectedId = id
+        val dialog = AlertDialog.Builder(this).setTitle("Enable a real motor test?")
+            .setView(ScrollView(this).apply { addView(choose) })
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Enable test") { _,_ ->
+                if (props.isChecked && clear.isChecked && canStart() && selectedId == id) {
+                    pending = true
+                    handler.postDelayed({
+                        if (!pending) return@postDelayed
+                        pending = false
+                        if (hasWindowFocus() && canStart() && selectedId == id) begin()
+                    },200)
+                }
+            }.show()
+        val yes = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+        yes.isEnabled = false
+        for (c in listOf(props,clear)) c.setOnCheckedChangeListener { _,_ ->
+            yes.isEnabled = props.isChecked && clear.isChecked && canStart()
+        }
+    }
+
+    private fun begin() {
+        summary = null
+        cancelling = false
+        val run = TriggerSession(TriggerCycle(tuning))
+        val current = BenchLink(this,tuning,false,run) { target, reason ->
+            handler.post {
+                if (link !== target || isDestroyed) return@post
+                link = null
+                cancelling = false
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                practice = TriggerCycle(tuning)
+                sawCenter = false
+                result = TriggerOutput(Phase.WAITING)
+                summary = if (run.requested) {
+                    val take = if (run.takeoffSends > 0) "Takeoff sent" else "Takeoff send failed"
+                    val land = if (run.landing) "Landing sent" else "No landing request"
+                    val stopped = if (run.stopSends > 0) "Stop sent" else "Stop send failed"
+                    "${reason.trimEnd('.')}. $take. $land. $stopped. Check the motors and disconnect the battery. Delivery unconfirmed."
+                } else "$reason. No takeoff sent."
+                scroll.scrollTo(0,0)
+                render()
+            }
+        }
+        link = current
+        current.sample.set(sample)
+        current.lastUiMs = SystemClock.uptimeMillis()
+        result = run.latest
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        scroll.scrollTo(0,0)
+        render()
+        current.start()
+    }
+
+    private fun abort() {
+        pending = false
+        val session = link ?: return
+        cancelling = true
+        session.close()
+        render()
+    }
+
+    private fun reset() {
+        abort()
+        id = -1
+        sample = Sample()
+        sawCenter = false
+        practice = TriggerCycle(tuning)
+        if (link == null) result = TriggerOutput(Phase.WAITING)
+    }
+
+    private val tick = object: Runnable {
+        override fun run() {
+            if (!visible) return
+            val now = SystemClock.uptimeMillis()
+            val current = link
+            if (current != null) {
+                if (!cancelling) {
+                    if (!hasWindowFocus() || physical() == null) abort()
+                    else current.lastUiMs = now
+                }
+                result = current.triggers!!.latest
+            } else if (hasWindowFocus() && !pending && summary == null) {
+                if (practice.phase == Phase.STOP && sample.raw.centered()) practice = TriggerCycle(tuning)
+                result = practice.next(now,sample,physical() != null && sawCenter)
+            }
+            render()
+            handler.postDelayed(this,50)
+        }
+    }
+
+    private fun render() {
+        val session = link
+        val live = session != null
+        val end = !live && summary != null
+        val color = if (live || end) amber else mint
+        badge.text = if (live) "MOTOR TEST" else if (end) "ENDED" else "PRACTICE"
+        badge.background = box(if (live || end) 0xff42301e.toInt() else 0xff183a38.toInt())
+        badge.setTextColor(color)
+        val phase = if (cancelling) Phase.STOP else result.phase
+        val pair = when (phase) {
+            Phase.WAITING -> if (live) "Connecting" to "Leave both triggers released. Waiting for a fresh camera image."
+                else "Connect your controller" to "Move a DualSense stick and let it return to center."
+            Phase.CENTER -> "Release the controls" to "Move a stick, then release both sticks and triggers."
+            Phase.READY -> "Ready for R2" to "Keep the sticks centered. Hold R2 fully for 0.6 seconds."
+            Phase.HOLD_R2 -> "Keep holding R2" to "Release now to cancel the takeoff request."
+            Phase.START -> "Takeoff request" to "Release R2. The first pull only requests takeoff."
+            Phase.ACTIVE -> "Height control" to "Gently squeeze R2 or L2. Hold L2 fully to land."
+            Phase.HOLD_L2 -> "Keep holding L2" to "Requesting a normal landing after 0.6 seconds."
+            Phase.LAND -> "Landing request" to "Release both triggers. A motor stop follows this request."
+            Phase.SETTLE -> "Waiting to stop" to "Landing is unconfirmed. Keep clear of the motors."
+            Phase.STOP, Phase.DONE -> if (live) "Ending test" to "Keep clear. Check the motors and disconnect power."
+                else "Practice complete" to "Release both triggers to practice again."
+        }
+        title.text = if (end) "Test ended" else pair.first
+        hint.text = if (end) summary else pair.second
+        title.setTextColor(if (live && phase == Phase.STOP) red else light)
+        val seconds = if (result.remainingMs > 0) "   ·   Land in ${(result.remainingMs+999)/1000} s" else ""
+        detail.text = when {
+            end -> "Move a stick and center it to return to practice."
+            live -> "${session!!.triggers!!.sent} sent   ·   Unconfirmed$seconds"
+            else -> "Offline   ·   No Wi-Fi output$seconds"
+        }
+        connected.text = physical()?.name ?: "Waiting for DualSense"
+        l2.progress = (sample.raw.l2*1000).toInt()
+        r2.progress = (sample.raw.r2*1000).toInt()
+        progress.progress = (result.progress*1000).toInt()
+        instructions.visibility = if (live || end) View.GONE else View.VISIBLE
+        val img = session?.picture?.get()?.takeIf { !cancelling && SystemClock.elapsedRealtime() - it.whenMs in 0L..599L }
+        monitor.visibility = if (img == null) View.GONE else View.VISIBLE
+        monitor.setImageBitmap(img?.bitmap)
+        cut.visibility = if (live) View.VISIBLE else View.GONE
+        back.visibility = if (live) View.GONE else View.VISIBLE
+        start.visibility = if (live || end) View.GONE else View.VISIBLE
+        start.isEnabled = !live && !end && canStart()
+        start.alpha = if (start.isEnabled) 1f else .48f
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (!event.isFromSource(InputDevice.SOURCE_JOYSTICK)) return super.dispatchGenericMotionEvent(event)
+        if (!visible || !hasWindowFocus() || pending || cancelling || event.action != MotionEvent.ACTION_MOVE) return true
+        val device = inputs.getInputDevice(event.deviceId) ?: return true
+        if (device.isVirtual || (device.id != id && (id >= 0 || link != null))) return true
+        if (SystemClock.uptimeMillis() - event.eventTime !in 0L..140L || event.eventTime < sample.lastEvent) {
+            if (link != null) abort()
+            return true
+        }
+        id = device.id
+        val pad = AndroidPad.read(event,device,sample.raw)
+        if (summary != null && (kotlin.math.abs(pad.leftX) > .4f || kotlin.math.abs(pad.leftY) > .4f ||
+            kotlin.math.abs(pad.rightX) > .4f || kotlin.math.abs(pad.rightY) > .4f)) summary = null
+        if (pad.centered()) sawCenter = true
+        sample = Sample(pad,event.eventTime)
+        link?.sample?.set(sample)
+        return true
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.isFromSource(InputDevice.SOURCE_GAMEPAD) || event.isFromSource(InputDevice.SOURCE_JOYSTICK)) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_BUTTON_B) {
+                if (link != null) abort() else if (hasWindowFocus()) finish()
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        visible = true
+        inputs.registerInputDeviceListener(this,handler)
+        handler.post(tick)
+    }
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus && link != null) abort()
+    }
+    override fun onPause() {
+        visible = false
+        handler.removeCallbacks(tick)
+        inputs.unregisterInputDeviceListener(this)
+        reset()
+        super.onPause()
+    }
+    override fun onDestroy() {
+        abort()
+        handler.removeCallbacksAndMessages(null)
+        super.onDestroy()
+    }
+    override fun onInputDeviceRemoved(deviceId: Int) { if (deviceId == id) reset() }
+    override fun onInputDeviceChanged(deviceId: Int) { if (deviceId == id) reset() }
+    override fun onInputDeviceAdded(deviceId: Int) = Unit
+    @Deprecated("Cancel motor test before exiting")
+    override fun onBackPressed() { if (link != null) abort() else finish() }
+}

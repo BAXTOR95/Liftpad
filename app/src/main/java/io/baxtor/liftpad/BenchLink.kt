@@ -21,10 +21,13 @@ data class BenchStatus(
 data class Picture(val bitmap: Bitmap, val whenMs: Long)
 
 /** No service, persistent socket, automatic reconnect or discovery. Session lifetime belongs to the Activity. */
-class BenchLink(
+internal class BenchLink(
     context: Context, tuning: Tuning, val axes: Boolean,
+    val triggers: TriggerSession? = null,
     private val ended: (BenchLink, String) -> Unit
 ) : Closeable {
+    init { require(!axes || triggers == null) }
+    @Volatile var lastUiMs = -1000L
     private val route = DroneWifi(context)
     private val peer = InetAddress.getByName(Wire.HOST)
     private val stop = AtomicBoolean(false)
@@ -46,7 +49,7 @@ class BenchLink(
                         runSession(selected, video, controls)
                     }
                 }
-                "Bench test ended. No more packets are being sent."
+                triggers?.reason ?: "Bench test ended. No more packets are being sent."
             } catch (e: Exception) {
                 "Test stopped. " + (e.message ?: e.javaClass.simpleName)
             }
@@ -65,6 +68,23 @@ class BenchLink(
         if (stop.get()) return
         send(video, Wire.hello())
         thread(name = "Bench camera", isDaemon = true) { readCamera(video) }
+        if (triggers != null) {
+            triggers.run(
+                clock = { SystemClock.uptimeMillis() },
+                pause = { Thread.sleep(it) },
+                closed = { stop.get() },
+                routeOk = { wifi == route.selectWifi() },
+                videoOk = {
+                    val frame = picture.get()
+                    decoded >= 2 && frame != null &&
+                        SystemClock.elapsedRealtime() - frame.whenMs in 0L..599L
+                },
+                uiOk = { now -> now - lastUiMs in 0L..300L },
+                input = { sample.get() },
+                write = { send(control, it) }
+            )
+            return
+        }
         val start = SystemClock.elapsedRealtime()
         var next = start
         var count = 0

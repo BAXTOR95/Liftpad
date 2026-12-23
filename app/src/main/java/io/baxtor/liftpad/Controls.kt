@@ -67,7 +67,7 @@ object Wire {
     const val DATA_PORT = 7060
     const val PERIOD_MS = 40L
     fun hello() = byteArrayOf(0xcc.toByte(), 0x5a, 1, 0x82.toByte(), 2, 0x36, 0xb7.toByte())
-    // Only the ordinary stick message is ever produced. No action flag parameter.
+    // The original bench mode can only produce ordinary stick messages.
     fun frame(ch: Channels): ByteArray = byteArrayOf(
         0xcc.toByte(), 0x5a, 1, 0x83.toByte(), 9, 0x66,
         ch.a.toByte(), ch.b.toByte(), ch.c.toByte(), ch.d.toByte(),

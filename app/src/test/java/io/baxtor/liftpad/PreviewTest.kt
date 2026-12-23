@@ -24,7 +24,7 @@ import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [35])
+@Config(sdk = [35], shadows = [TestControllerManager::class])
 class PreviewTest {
     private fun children(view: View): List<View> = listOf(view) +
         (if (view is ViewGroup) (0 until view.childCount).flatMap { children(view.getChildAt(it)) } else emptyList())
