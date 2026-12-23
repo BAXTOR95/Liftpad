@@ -70,6 +70,8 @@ object Wire {
     const val DATA_PORT = 7060
     const val PERIOD_MS = 40L
     fun hello() = byteArrayOf(0xcc.toByte(), 0x5a, 1, 0x82.toByte(), 2, 0x36, 0xb7.toByte())
+    // Candidate from six standalone requests on the camera socket. No lens ID or acknowledgement.
+    fun switchCamera() = byteArrayOf(0xcc.toByte(), 0x5a, 1, 0x82.toByte(), 2, 0x38, 0xb9.toByte())
     // The original bench mode can only produce ordinary stick messages.
     fun frame(ch: Channels): ByteArray = byteArrayOf(
         0xcc.toByte(), 0x5a, 1, 0x83.toByte(), 9, 0x66,

@@ -217,11 +217,14 @@ class PreviewTest {
         val monitor = views.filterIsInstance<LiveMonitor>().single()
         val screen = children(monitor).filterIsInstance<ImageView>().single()
         val thumbnail = views.filterIsInstance<ImageView>().single { it.contentDescription == "Live camera preview" }
+        val switch = views.filterIsInstance<Button>().single { it.text == "R1 · Switch" }
+        assertFalse(switch.isShown)
         assertFalse(rotate.isShown)
         // Show the live controls locally without starting a network session.
         activity.render(CameraProbe(live = true))
         loop.idle()
         assertTrue(rotate.isShown)
+        assertTrue(switch.isShown && !switch.isEnabled)
         assertTrue(views.filterIsInstance<Button>().single { it.text == "Stop view" }.isShown)
         assertEquals(180f,screen.rotation,0f)
         assertEquals(180f,thumbnail.rotation,0f)
@@ -254,4 +257,33 @@ class PreviewTest {
 
     @Config(qualifiers = "w892dp-h412dp-land-mdpi")
     @Test fun rotateLandscape() = verifyCameraRotation("live-landscape")
+
+    @Test fun liveCameraOnlyAcceptsFreshR1DownWithoutRepeatsOrCancellation() {
+        val life = Robolectric.buildActivity(CameraActivity::class.java).setup()
+        life.windowFocusChanged(true)
+        val a = life.get()
+        val probe = CameraProbe(live=true)
+        fun set(o: Any, key: String, value: Any) {
+            o.javaClass.getDeclaredField(key).apply { isAccessible=true; set(o,value) }
+        }
+        set(a,"probe",probe)
+        val code = android.view.KeyEvent.KEYCODE_BUTTON_R1
+        fun press(repeat: Int=0, flags: Int=0, age: Long=0) {
+            val at=android.os.SystemClock.uptimeMillis()-age
+            a.dispatchKeyEvent(android.view.KeyEvent(at,at,android.view.KeyEvent.ACTION_DOWN,
+                code,repeat,0,35,0,flags,InputDevice.SOURCE_GAMEPAD))
+        }
+        press()
+        set(probe,"started",System.nanoTime()-10_000_000L)
+        set(probe,"lastFrameUs",5_000L)
+        assertTrue(probe.canSwitch())
+        press(repeat=1)
+        press(flags=android.view.KeyEvent.FLAG_CANCELED)
+        press(age=300)
+        assertTrue(probe.canSwitch())
+        press()
+        assertFalse(probe.canSwitch())
+        assertEquals(0,probe.switches)
+        life.pause().stop().destroy()
+    }
 }

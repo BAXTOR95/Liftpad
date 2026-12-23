@@ -57,6 +57,7 @@ class CameraActivity : Activity() {
     private lateinit var monitor: LiveMonitor
     private lateinit var liveButton: Button
     private lateinit var rotateButton: Button
+    private lateinit var switchButton: Button
     private lateinit var heading: TextView
     private lateinit var primary: Button
     private lateinit var secondary: Button
@@ -214,7 +215,14 @@ class CameraActivity : Activity() {
             monitor.rotateCamera()
             picture.syncCameraRotation()
         }.apply { text = "Rotate 180°" }
-        actions.addView(rotateButton,flex(50))
+        switchButton = button { if (hasWindowFocus()) probe?.requestSwitch() }.apply {
+            text = "R1 · Switch"
+            contentDescription = "Switch camera with R1"
+            setTextColor(bg)
+            background = box(mint,13)
+        }
+        actions.addView(switchButton,flex(50))
+        actions.addView(rotateButton,flex(50).apply { marginStart = dp(8) })
         actions.addView(primary,flex(50).apply { marginStart = dp(10) })
         actions.addView(liveButton,flex(50).apply { marginStart = dp(10) })
         root.addView(actions,fill())
@@ -274,8 +282,11 @@ class CameraActivity : Activity() {
         val ready = result != null
         val stats = session?.stats ?: result?.stats ?: FeedStats()
         val live = session?.live == true
+        switchButton.visibility = if (live) View.VISIBLE else View.GONE
+        switchButton.isEnabled = session?.canSwitch() == true
+        switchButton.alpha = if (switchButton.isEnabled) 1f else .45f
         if (live && monitor.visibility == View.VISIBLE) {
-            refreshMonitor(stats,session?.picture)
+            refreshMonitor(stats,session?.picture,session?.switches ?: 0)
             return
         }
         scroll.visibility = if (live) View.GONE else View.VISIBLE
@@ -320,7 +331,7 @@ class CameraActivity : Activity() {
             ready -> String.format(Locale.US, "%,d bytes captured. Disconnect the battery. Save the ZIP even if the frame count is zero.", stats.bytes)
             running -> "Listening on port 7070. No flight commands are sent."
             message.text.isNotEmpty() -> "Disconnect the drone battery when you finish."
-            else -> "Live view shows the camera. Start check captures 10 seconds of data. Neither mode sends flight commands."
+            else -> "Live view lets you try switching cameras with R1. Start check captures 10 seconds of data. Neither sends flight commands."
         }
         notes.visibility = if (running || ready) View.GONE else View.VISIBLE
         message.visibility = if (message.text.isEmpty()) View.GONE else View.VISIBLE
@@ -343,11 +354,11 @@ class CameraActivity : Activity() {
         secondary.text = if (ready) "Clear" else "Back"
         secondary.isEnabled = !running && !saving
         secondary.alpha = if (secondary.isEnabled) 1f else .4f
-        if (live) refreshMonitor(stats, session?.picture)
+        if (live) refreshMonitor(stats, session?.picture,session?.switches ?: 0)
     }
 
-    private fun refreshMonitor(stats: FeedStats, latest: Picture?) {
-        val badge = monitor.display(stats, latest, SystemClock.elapsedRealtime())
+    private fun refreshMonitor(stats: FeedStats, latest: Picture?, switches: Int) {
+        val badge = monitor.display(stats, latest, SystemClock.elapsedRealtime(),switches)
         if (state.text.toString() == badge) return
         state.text = badge
         state.setTextColor(if (badge == "LIVE") mint else amber)
@@ -435,6 +446,9 @@ class CameraActivity : Activity() {
     }
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.isFromSource(InputDevice.SOURCE_GAMEPAD) || event.isFromSource(InputDevice.SOURCE_JOYSTICK)) {
+            if (event.keyCode == KeyEvent.KEYCODE_BUTTON_R1 && event.action == KeyEvent.ACTION_DOWN &&
+                event.repeatCount == 0 && !event.isCanceled && hasWindowFocus() &&
+                SystemClock.uptimeMillis()-event.eventTime in 0L..150L) probe?.requestSwitch()
             if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_BUTTON_B) probe?.stop()
             return true
         }

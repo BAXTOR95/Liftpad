@@ -54,12 +54,13 @@ internal class LiveMonitor(context: Context) : LinearLayout(context) {
         video.syncCameraRotation()
     }
 
-    fun display(stats: FeedStats, latest: Picture?, now: Long): String {
+    fun display(stats: FeedStats, latest: Picture?, now: Long, switches: Int = 0): String {
         val current = latest?.takeIf { now - it.whenMs in 0L..599L }
         if (current == null) clear() else video.setImageBitmap(current.bitmap)
         placeholder.visibility = if (current == null) View.VISIBLE else View.GONE
         val dimensions = current?.let { "${it.bitmap.width} × ${it.bitmap.height}   ·   " }.orEmpty()
         telemetry.text = "$dimensions${stats.decoded} frames   ·   ${stats.count} packets"
+        if (switches > 0) telemetry.append("\nSwitch requests sent  $switches   ·   Check the image")
         if (current != null) return "LIVE"
         val waiting = stats.decoded == 0 && latest == null
         placeholder.text = when {

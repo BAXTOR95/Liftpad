@@ -64,6 +64,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
     private lateinit var stationary: Button
     private lateinit var neverSpun: Button
     private lateinit var rapid: Button
+    private lateinit var direction: Button
     private lateinit var reconnect: Button
     private lateinit var resume: Button
     private lateinit var finishLink: Button
@@ -141,7 +142,8 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         state.addView(progress,fill(16)); state.gap(4)
         state.addView(detail,fill())
         stationary = button("All four motors stopped",mint) {
-            if (stationary.isEnabled && (result.phase == Phase.VERIFY || result.phase == Phase.CHECK_STOP) &&
+            if (stationary.isEnabled && (result.phase == Phase.VERIFY || result.phase == Phase.CHECK_STOP ||
+                result.phase == Phase.VERIFY_DIRECTION) &&
                 sample.raw.centered() && circleDevices.isEmpty() && !cancelling && hasWindowFocus())
                 link?.triggers?.respond(result)
         }
@@ -155,7 +157,12 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
             if (result.phase.idleExit && !cancelling) link?.triggers?.respond(result)
         }
         state.addView(finishLink,fill(50).apply { topMargin = dp(12) })
-        reconnect = button("Reconnect once",blue) {
+        direction = button("Try direction check",blue) {
+            if (direction.isEnabled && sample.raw.centered() && sample.downAt < 0 && circleDevices.isEmpty() &&
+                !cancelling && hasWindowFocus()) link?.triggers?.respond(result,PilotChoice.DIRECTION)
+        }
+        state.addView(direction,fill(50).apply { topMargin = dp(8) })
+        reconnect = button("Reconnect once",edge) {
             if (reconnect.isEnabled && sample.raw.centered() && circleDevices.isEmpty() &&
                 !cancelling && hasWindowFocus()) link?.triggers?.respond(result,PilotChoice.RECONNECT)
         }
@@ -235,7 +242,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         inspect = button("Inspect RCFPVPro recording…",edge) { pickRecording() }
         extrasCard.addView(inspect,fill(48))
         extrasCard.gap(8)
-        recording = label("Check a local PCAPdroid .pcap file. Nothing is sent or replayed.",13,muted)
+        recording = label("For an axis check, use a recording with only the stock left stick up, center, down, center. Pause before and between moves. Nothing is replayed.",13,muted)
         extrasCard.addView(recording,fill())
         body.addView(extrasCard,fill().apply { bottomMargin=dp(12) })
         instructions = card()
@@ -330,7 +337,8 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
             handler.post {
                 if (!isDestroyed && !isFinishing) {
                     inspecting = false
-                    recording.text = text
+                    val axis = if (tuning.swapVertical) "C" else "B"
+                    recording.text = "$text\n\nCurrent trigger setting   ·   Height $axis"
                     render()
                 }
             }
@@ -390,6 +398,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
             handler.post {
                 if (link !== target || isDestroyed) return@post
                 link = null
+                sample = sample.copy(downAt=-1L)
                 cancelling = false
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 practice = TriggerCycle(tuning,CycleMode.PRACTICE)
@@ -432,6 +441,8 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
     private fun emergency(origin: StopOrigin) {
         val run = link?.triggers ?: return
         if (cancelling) return
+        sample = sample.copy(downAt=-1L)
+        link?.sample?.set(sample)
         if (!run.requestStop(origin)) {
             abort("${origin.label} pressed")
             return
@@ -471,7 +482,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
                 }
                 val next = current.triggers!!.latest
                 if (result.phase != next.phase && next.phase in listOf(
-                    Phase.CHECK_STICK, Phase.START, Phase.ACTIVE, Phase.LAND, Phase.VERIFY, Phase.STANDBY, Phase.STOPPING, Phase.CHECK_STOP, Phase.CHECK_LINK, Phase.RECONNECTING, Phase.RECHECK_LINK, Phase.STOP
+                    Phase.CHECK_STICK, Phase.START, Phase.ACTIVE, Phase.LAND, Phase.VERIFY, Phase.STANDBY, Phase.STOPPING, Phase.CHECK_STOP, Phase.CHECK_LINK, Phase.RECONNECTING, Phase.WAIT_DIRECTION, Phase.DIRECTION, Phase.VERIFY_DIRECTION, Phase.RECHECK_LINK, Phase.STOP
                 )) scroll.scrollTo(0,0)
                 result = next
             } else if (hasWindowFocus() && !pending && summary == null) {
@@ -547,7 +558,16 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
                 else -> "Confirm only if all four motors have stopped. If any still turn, press Circle again and disconnect power when safe."
             }
             Phase.CHECK_LINK -> "Motor control unverified" to
-                "If the light blinks rapidly and all motors are still, you can try one reconnect. Leave the controls released. End the session if unsure."
+                "Rapid blinking with all motors still? Choose one test. Direction check uses your left stick. Reconnect sends startup only. End if unsure."
+            Phase.WAIT_DIRECTION, Phase.DIRECTION -> "Direction check" to when {
+                result.channels != Channels() -> "Release L1 and center the stick. Press Circle if any motor turns."
+                result.directionReady && sample.downAt >= 0 -> "L1 detected. Move the left stick once now, then release both. Circle requests a stop."
+                sample.downAt >= 0 && SystemClock.uptimeMillis()-sample.downAt > 150L ->
+                    "Release L1, center the controls and try again. Wait for L1 detected before moving."
+                else -> "Live input may start motors. Center both sticks. Hold L1 and wait for L1 detected. Circle requests a stop."
+            }
+            Phase.VERIFY_DIRECTION -> "Check all four motors again" to
+                "Release L1 and center the sticks. Confirm only if all motors are still. If any turn, press Circle now."
             Phase.RECONNECTING -> "Reconnect sent" to
                 "Movement stays locked. Watch the light and keep clear of the motors. Circle still requests a stop."
             Phase.RECHECK_LINK -> "Check the light again" to
@@ -559,7 +579,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         hint.text = if (end) summary else pair.second
         title.setTextColor(when {
             end -> light
-            live && (phase.linkChoice || phase == Phase.RECONNECTING) -> amber
+            live && (phase.linkChoice || phase == Phase.RECONNECTING || phase == Phase.WAIT_DIRECTION || phase == Phase.DIRECTION || phase == Phase.VERIFY_DIRECTION) -> amber
             live && phase in listOf(Phase.STOP,Phase.STOPPING,Phase.CHECK_STOP) -> red
             phase == Phase.START -> blue
             phase == Phase.ACTIVE || phase == Phase.STANDBY -> mint
@@ -594,10 +614,10 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
             linkStatus.text = "$status   ·   ${run!!.sent} controls sent"
             linkStatus.setTextColor(if (fresh) mint else amber)
         }
-        val checking = phase == Phase.VERIFY || phase == Phase.CHECK_STOP
+        val checking = phase == Phase.VERIFY || phase == Phase.CHECK_STOP || phase == Phase.VERIFY_DIRECTION
         val observeRun = live && checking && result.round > run!!.confirmed
         val linkCheck = live && phase.linkChoice
-        val released = fresh && sample.raw.centered() && circleDevices.isEmpty()
+        val released = fresh && sample.raw.centered() && sample.downAt < 0 && circleDevices.isEmpty()
         stationary.text = if (observeRun) "Motors spun, now all four stopped" else "All four motors stopped"
         stationary.visibility = if (live && checking) View.VISIBLE else View.GONE
         stationary.isEnabled = checking && released
@@ -605,6 +625,10 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         neverSpun.isEnabled = observeRun && released
         neverSpun.alpha = if (neverSpun.isEnabled) 1f else .44f
         val offer = live && !timed && phase == Phase.CHECK_LINK
+        direction.visibility = if (offer) View.VISIBLE else View.GONE
+        direction.isEnabled = offer && released && result.reconnectWaitMs == 0L &&
+            result.remainingMs > DirectionCheck.MIN_TIME_LEFT
+        direction.alpha = if (direction.isEnabled) 1f else .44f
         reconnect.visibility = if (offer) View.VISIBLE else View.GONE
         reconnect.isEnabled = offer && released && result.reconnectWaitMs == 0L && result.remainingMs > TriggerSession.CENTER_MS
         reconnect.alpha = if (reconnect.isEnabled) 1f else .44f
@@ -634,6 +658,10 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
             live && phase == Phase.STOPPING -> "Movement locked   ·   Keep clear"
             live && phase == Phase.CHECK_STOP -> "${result.stopOrigin?.label}   ·   Movement locked"
             live && phase == Phase.CHECK_LINK -> "Neutral only   ·   Session ends in $count s"
+            live && phase == Phase.WAIT_DIRECTION -> "Neutral only   ·   Session ends in $count s"
+            live && phase == Phase.DIRECTION -> "A ${result.channels.a-128}   ·   C ${result.channels.c-128}   ·   Stop on timeout in $count s"
+            live && phase == Phase.VERIFY_DIRECTION -> "Neutral only   ·   Stop on timeout in $count s"
+            live && phase == Phase.RECHECK_LINK && result.directionChecked -> "Direction checked   ·   Neutral only   ·   $count s left"
             live && (phase == Phase.RECONNECTING || phase == Phase.RECHECK_LINK) ->
                 "3 reconnect packets sent   ·   Locked   ·   $count s left"
             live && phase == Phase.STANDBY -> "Run ${result.round} checked by you   ·   Idle limit $count s"
@@ -710,7 +738,8 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         val pad = axes.copy(triangleAt=if (axes.axesCentered()) previous.triangleAt else -1L,
             crossAt=previous.crossAt,crossHeld=previous.crossHeld)
         if (pad.centered()) sawCenter = true
-        sample = Sample(pad,event.eventTime)
+        val held = if (pad.copy(leftX=0f,leftY=0f).centered()) sample.downAt else -1L
+        sample = Sample(pad,event.eventTime,held)
         if (link == null && summary == null) extras.move(pad)
         link?.sample?.set(sample)
         return true
@@ -740,6 +769,18 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
             if (down && (event.repeatCount != 0 || event.isCanceled ||
                     SystemClock.uptimeMillis()-event.eventTime !in 0L..140L)) return true
             val pad = sample.raw
+            if (event.keyCode == KeyEvent.KEYCODE_BUTTON_L1 && link != null) {
+                if (down && (result.phase != Phase.WAIT_DIRECTION || !pad.centered() ||
+                    sample.downAt >= 0 || circleDevices.isNotEmpty())) return true
+                sample = sample.copy(downAt=if (down) event.eventTime else -1L)
+                link?.sample?.set(sample)
+                return true
+            }
+            if (down && sample.downAt >= 0 && event.keyCode == KeyEvent.KEYCODE_BUTTON_Y) {
+                sample = sample.copy(downAt=-1L)
+                link?.sample?.set(sample)
+                return true
+            }
             val extra = when (event.keyCode) {
                 KeyEvent.KEYCODE_BUTTON_X -> PracticeExtras.Key.SQUARE
                 KeyEvent.KEYCODE_BUTTON_L1 -> PracticeExtras.Key.L1

@@ -11,10 +11,10 @@ internal enum class CycleMode { MANUAL, TIMED, PRACTICE }
 internal enum class Phase {
     WAITING, CAMERA, NEUTRAL, CHECK_STICK, RECENTER, CENTER, READY, HOLD_TRIANGLE,
     START, ACTIVE, LAND, VERIFY, STANDBY, STOPPING, CHECK_STOP, CHECK_LINK,
-    RECONNECTING, RECHECK_LINK, STOP, DONE;
+    RECONNECTING, WAIT_DIRECTION, DIRECTION, VERIFY_DIRECTION, RECHECK_LINK, STOP, DONE;
 
     val linkChoice get() = this == CHECK_LINK || this == RECHECK_LINK
-    val idleExit get() = linkChoice || this == RECONNECTING || this == STANDBY
+    val idleExit get() = linkChoice || this == RECONNECTING || this == STANDBY || this == WAIT_DIRECTION
 }
 
 internal enum class StopOrigin(val label: String) { CIRCLE("Circle"), BUTTON("Stop button") }
@@ -38,6 +38,8 @@ internal data class TriggerOutput(
     val landAttempt: Int = 0,
     val stopId: Int = 0,
     val stopOrigin: StopOrigin? = null,
+    val directionReady: Boolean = false,
+    val directionChecked: Boolean = false,
     val reconnectWaitMs: Long = 0
 ) {
     fun packet(): ByteArray {

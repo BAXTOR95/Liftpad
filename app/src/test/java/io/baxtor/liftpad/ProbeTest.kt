@@ -172,4 +172,49 @@ class ProbeTest {
             }
         }
     }
+
+    @Test fun liveSwitchIsExplicitSingleAndCannotStitchAcrossLenses() {
+        assertFalse(CameraProbe().requestSwitch())
+        DatagramSocket(0,localhost).use { peer ->
+            DatagramSocket(0,localhost).use { receiver ->
+                val probe = CameraProbe(live=true)
+                assertFalse(probe.requestSwitch())
+                val frames = mutableListOf<String>()
+                val task = FutureTask {
+                    probe.listen(receiver,InetSocketAddress(localhost,peer.localPort),2000L,{true}) {
+                        frames.add(it.joinToString("") { b -> "%02x".format(b) })
+                        if (frames.size==2) probe.stop()
+                        true
+                    }
+                }
+                thread { task.run() }
+                peer.soTimeout = 2000
+                val packet = DatagramPacket(ByteArray(100),100)
+                peer.receive(packet)
+                assertArrayEquals(Wire.hello(),packet.data.copyOf(packet.length))
+                val source = packet.socketAddress
+                fun send(hex: String) = bytes(hex).let { peer.send(DatagramPacket(it,it.size,source)) }
+                send("01010104ffd801ffd9")
+                send("02000104ffd802")
+                val until = System.nanoTime()+1_000_000_000L
+                while (probe.stats.count < 2 && System.nanoTime()<until) Thread.sleep(5)
+                assertTrue(probe.requestSwitch())
+                assertFalse(probe.requestSwitch())
+                peer.receive(packet)
+                assertEquals(source,packet.socketAddress)
+                assertArrayEquals(bytes("cc5a01820238b9"),packet.data.copyOf(packet.length))
+                assertFalse(probe.requestSwitch())
+                send("0201020403ffd9")
+                send("03010104ffd804ffd9")
+                val r = task.get(3,TimeUnit.SECONDS)
+                assertEquals(ProbeEnd.STOPPED,r.end)
+                assertEquals(1,probe.switches)
+                assertEquals(listOf("ffd801ffd9","ffd804ffd9"),frames)
+                assertFalse(probe.requestSwitch())
+                assertEquals(0,r.trace.stats(0).count)
+                peer.soTimeout=100
+                assertThrows(SocketTimeoutException::class.java) { peer.receive(packet) }
+            }
+        }
+    }
 }

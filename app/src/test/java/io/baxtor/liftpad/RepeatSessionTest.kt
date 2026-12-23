@@ -17,6 +17,7 @@ class RepeatSessionTest {
         fun times(code:Int) = frames.filter { it.second[10].toInt() == code }.map { it.first }
         fun play(
             pad:(Long)->Pad = ::first,
+            hold:(Long)->Long = {-1L},
             video:(Long)->Boolean = { it>=200 },
             ui:(Long)->Boolean = {true},
             route:(Long)->Boolean = {true},
@@ -28,7 +29,7 @@ class RepeatSessionTest {
                 states[now]=session.latest
                 tick(session.latest)
                 now+=it
-            },{cancelled},{route(now)},video,ui,{Sample(pad(now),now)},{
+            },{cancelled},{route(now)},video,ui,{Sample(pad(now),now,hold(now))},{
                 assertTrue("invalid packet",Wire.valid(it))
                 frames.add(now to it)
                 send(it)
@@ -900,5 +901,100 @@ class RepeatSessionTest {
         }
         failure.stopOnlyFrom(8200L)
         assertEquals(26,failure.times(1).size)
+    }
+
+    @Test fun manualDirectionUsesExistingSocketThenNeedsNewMotorLightStickAndLaunchChecks() {
+        for (swap in listOf(false,true)) {
+            val r = Rig(TriggerSession(Tuning(swapVertical=swap)))
+            var previous: TriggerOutput? = null
+            r.loopback { send ->
+                r.hello = { fail("No camera handshake during direction check") }
+                r.play(pad={ t -> when(t) {
+                    in 6520L..6680L -> Pad(leftX=.9f) // No L1
+                    in 7000L..7400L -> Pad(leftX=-1f,leftY=-.5f)
+                    in 7760L..8000L -> Pad(rightX=.7f) // Before light check
+                    in 8320L..9000L -> Pad(triangleAt=8320)
+                    in 9200L..9400L -> Pad(rightX=.7f)
+                    in 9600L..10320L -> Pad(triangleAt=9600)
+                    11600L -> Pad(crossAt=t)
+                    else -> r.first(t)
+                }},hold={ t -> if (t in 6840L..7400L) 6840L else -1L },tick={ out -> when(now) {
+                    3560L -> assertTrue(session.requestStop(StopOrigin.CIRCLE))
+                    4800L -> {
+                        assertFalse(session.respond(out,PilotChoice.DIRECTION))
+                        assertTrue(session.respond(out))
+                    }
+                    5680L -> assertFalse(session.respond(out,PilotChoice.DIRECTION))
+                    6400L -> {
+                        previous = out
+                        assertTrue(session.respond(out,PilotChoice.DIRECTION))
+                        assertFalse(session.respond(out,PilotChoice.RECONNECT))
+                    }
+                    6600L,6880L -> assertEquals(Phase.WAIT_DIRECTION,out.phase)
+                    7040L -> {
+                        assertEquals(Phase.DIRECTION,out.phase)
+                        assertFalse(session.respond(out))
+                        assertFalse(session.respond(previous!!,PilotChoice.NO_RAPID_BLINK))
+                    }
+                    7600L -> {
+                        assertEquals(Phase.VERIFY_DIRECTION,out.phase)
+                        assertFalse(session.respond(out,PilotChoice.NO_RAPID_BLINK))
+                        assertFalse(session.respond(out,PilotChoice.NEVER_SPUN))
+                        assertTrue(session.respond(out))
+                    }
+                    8120L -> {
+                        assertTrue(out.directionChecked)
+                        assertEquals(Phase.RECHECK_LINK,out.phase)
+                        assertFalse(session.respond(out,PilotChoice.DIRECTION))
+                        assertTrue(session.respond(out,PilotChoice.NO_RAPID_BLINK))
+                    }
+                    9040L -> assertEquals(Phase.STANDBY,out.phase)
+                    12800L,13000L -> assertTrue(session.respond(out))
+                }},send=send)
+            }
+            assertEquals(24,r.times(4).size)
+            assertEquals(listOf(2200L,10200L),r.times(1).chunked(25).map { it.first() })
+            assertEquals(25,r.times(2).size)
+            val motion = r.frames.filter { (_,p) -> (6..9).any { p[it]!=128.toByte() } }
+            assertEquals(List(11){7000L+it*40},motion.map { it.first })
+            motion.forEach { assertArrayEquals(Wire.frame(Channels(a=116,c=134)),it.second) }
+            assertEquals(2,r.session.confirmed)
+            val log=r.session.log.summary(131)
+            for (value in listOf("Direction packets  11","Still checks  1","after movement  1","Lift 0","Mismatches  0"))
+                assertTrue(log,value in log)
+        }
+    }
+
+    @Test fun directionStopPriorityLossOfVideoTimeoutAndNoMovementExit() {
+        for (fault in listOf("cancel","video","circle","timeout","idle","end","route")) {
+            val r = Rig(TriggerSession(Tuning()))
+            r.play(pad={ t -> if (t in 6880L..7280L) Pad(leftX=-1f) else r.first(t) },
+                hold={ t -> if (fault !in listOf("idle","end") && t in 6800L..7280L) 6800L else -1L },
+                video={ it>=200 && (fault!="video" || it<7000) },
+                route={ fault!="route" || it<7000 },tick={ out -> when(now) {
+                    3560L -> assertTrue(session.requestStop(StopOrigin.CIRCLE))
+                    4800L -> assertTrue(session.respond(out))
+                    6400L -> assertTrue(session.respond(out,PilotChoice.DIRECTION))
+                    6960L -> when(fault) {
+                        "circle" -> assertTrue(session.requestStop(StopOrigin.BUTTON))
+                        "cancel" -> cancelled=true
+                        "end" -> assertTrue(session.respond(out))
+                    }
+                    8200L -> if (fault=="circle") {
+                        assertEquals(Phase.CHECK_STOP,out.phase)
+                        assertTrue(session.respond(out))
+                    }
+                    8440L -> if (fault=="circle") assertTrue(session.respond(out))
+                }})
+            val noMove = fault in listOf("idle","end")
+            assertEquals(if (noMove) 24 else 48,r.times(4).size)
+            assertEquals(25,r.times(1).size)
+            assertTrue(r.times(2).isEmpty())
+            if (fault !in listOf("timeout","idle","end")) assertEquals(7000L,r.times(4)[24])
+            assertEquals(fault !in listOf("circle","idle","end"),r.session.stopAttempted)
+            assertTrue(r.frames.filter { it.first>=7000 && fault!="timeout" }.all {
+                it.second[10].toInt()==4 || it.second.contentEquals(Wire.frame(Channels()))
+            })
+        }
     }
 }

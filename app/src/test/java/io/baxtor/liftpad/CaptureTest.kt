@@ -131,4 +131,17 @@ class CaptureTest {
         inspect(File(dir,"PCAPdroid_22_Dec_15_04_22.pcap"),1761,3,1604)
         inspect(File(dir,"PCAPdroid_22_Dec_15_18_41.pcap"),2658,0,2408)
     }
+
+    @Test fun dualCameraSessionIdentifiesDistinctStopWindowsWithoutInferringAxis() {
+        val path = System.getenv("LIFTPAD_DUAL_CAMERA_CAPTURE")
+        assumeTrue(path != null)
+        val file = File(requireNotNull(path))
+        assumeTrue(file.isFile)
+        val report = file.inputStream().use(ControlRecording::inspect)
+        for (item in listOf("7592 valid controls   ·   3 skipped","Camera starts  2","Possible switches  6",
+            "94 centered, no movement, takeoff request","64 centered, 22 A+C frames, centered",
+            "25 centered, 11 A+C frames, centered","No isolated axis","08   Possible roll   ×30",
+            "10   Possible headless   ×233","80   Possible calibration   ×173","04   Emergency stop   ×74"))
+            assertTrue(report,item in report)
+    }
 }

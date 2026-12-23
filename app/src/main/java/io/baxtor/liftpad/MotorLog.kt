@@ -36,6 +36,11 @@ internal class MotorLog {
     private var pilotStops = 0
     private var betweenStops = 0
     private var checkedStops = 0
+    private var directionOpen = false
+    private var directionChecks = 0
+    private var directionPackets = 0
+    private var directionLights = 0
+    private var directionDelay = ""
     private var reconnects = 0
     private var reconnectPackets = 0
     private var lastReconnectDelay = ""
@@ -117,12 +122,17 @@ internal class MotorLog {
                 land++
             }
             data.contentEquals(reference[3]) -> {
+                directionOpen = false
                 if (stopTime < 0) stopTime = at
                 lastStop = at
                 stopFrames = decodedFrames
                 stop++
                 if (launch >= 0 && observed < 0) runStops++
             }
+            directionOpen && observed >= 0 && data[10].toInt() == 0 &&
+                data[7] == 128.toByte() && data[9] == 128.toByte() &&
+                listOf(6,8).all { (data[it].toInt() and 255) in 116..140 } -> directionPackets++
+            observed >= 0 -> different++
             // After launch a partial trigger may change one height field by up to 12.
             data[10].toInt() != 0 || launch < 0 || data[6] != 128.toByte() || data[9] != 128.toByte() ||
                 (7..8).count { data[it] != 128.toByte() } > 1 ||
@@ -143,6 +153,18 @@ internal class MotorLog {
         if (observed >= 0) betweenStops++
         lastStopOrigin = source
     }
+
+    fun noteDirection(at: Long) {
+        directionOpen = true
+        directionDelay = delay(lastStop,at)
+    }
+
+    fun noteDirectionCheck() {
+        directionOpen = false
+        directionChecks++
+    }
+
+    fun noteDirectionLight() { directionLights++ }
 
     fun noteReconnect(at: Long) {
         reconnects++
@@ -237,6 +259,11 @@ internal class MotorLog {
                 if (pilotStops > 0) {
                     append("Pilot stops  $pilotStops    ·    Between runs  $betweenStops\n")
                     append("Stop checks  $checkedStops    ·    Last via ${lastStopOrigin?.label}\n")
+                    if (directionPackets > 0) {
+                        append("Direction packets  $directionPackets   ·   Still checks  $directionChecks\n")
+                        append("Last stop to movement  $directionDelay\n")
+                        append("No rapid blink reported after movement  $directionLights\n")
+                    }
                     if (reconnects > 0) {
                         append("Reconnect requests  $reconnects    ·    Packets sent  $reconnectPackets\n")
                         append("Last stop to reconnect  $lastReconnectDelay\n")

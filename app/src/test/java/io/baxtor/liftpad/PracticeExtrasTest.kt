@@ -57,12 +57,12 @@ class PracticeExtrasTest {
     @Test fun unknownBytesStayUnmappedAndOtherEndpointsAreIgnored() {
         val center = Wire.frame(Channels())
         val changed = Wire.frame(Channels(c=148)).apply {
-            this[10] = 0x80.toByte()
-            this[11] = (this[11].toInt() xor 0x80).toByte()
+            this[10] = 0x40.toByte()
+            this[11] = (this[11].toInt() xor 0x40).toByte()
         }
         val file = capture(center,changed,changed,center.clone().apply { this[11]=1 },ByteArray(26))
         val result = ControlRecording.inspect(file.inputStream())
-        for (s in listOf("3 valid controls","2 skipped","80   Unmapped   ×2   ·   0.04 s","C 128–148"))
+        for (s in listOf("3 valid controls","2 skipped","40   Unmapped   ×2   ·   0.04 s","C 128–148"))
             assertTrue(result,s in result)
         for (i in listOf(9,16,19,20,23,6)) {
             val other = capture(center).apply { this[40+i] = (this[40+i].toInt() xor 1).toByte() }
@@ -78,6 +78,30 @@ class PracticeExtrasTest {
         for (index in listOf(0,20,35)) {
             val file = bytes.clone().apply { this[index]=0xff.toByte() }
             assertThrows(IllegalArgumentException::class.java) { ControlRecording.inspect(file.inputStream()) }
+        }
+    }
+
+    @Test fun isolatedVerticalSweepRequiresActionsToBeAbsentAndTwoSeparateDirections() {
+        fun inspect(vararg sections: Channels): String {
+            val bytes = capture(*sections.flatMap { c -> List(4) { Wire.frame(c) } }.toTypedArray())
+            return ControlRecording.inspect(bytes.inputStream())
+        }
+        val z = Channels()
+        val up = Channels(b=150)
+        val down = Channels(b=90)
+        val clean = inspect(z,up,z,down,z)
+        assertTrue(clean,"matches Height B" in clean)
+        assertTrue("matches Height C" in inspect(z,Channels(a=134,c=179),z,Channels(c=78),z))
+        for (bad in listOf(inspect(z,down,z,up,z),inspect(z,up,z,up,z),
+            inspect(up,z,down,z),inspect(z,up,down,z),inspect(z,up,z,down),
+            inspect(z,up,z,Channels(c=76),z),inspect(z,up,z,down.copy(a=90),z))) {
+            assertFalse(bad,"matches Height" in bad)
+        }
+        val landing = TriggerOutput(Phase.LAND,MotorCommand.LAND).packet()
+        val frames = listOf(z,up,z,down,z).flatMap { c -> List(4){ Wire.frame(c) } }
+        for (extra in listOf(landing,landing.clone().apply { this[11]=0 })) {
+            val result = ControlRecording.inspect(capture(*(frames+listOf(extra)).toTypedArray()).inputStream())
+            assertTrue("No isolated axis" in result)
         }
     }
 }

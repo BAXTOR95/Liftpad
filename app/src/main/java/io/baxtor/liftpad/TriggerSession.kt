@@ -3,7 +3,7 @@ package io.baxtor.liftpad
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-internal enum class PilotChoice { CHECK_OR_END, NEVER_SPUN, RAPID_BLINK, NO_RAPID_BLINK, RECONNECT }
+internal enum class PilotChoice { CHECK_OR_END, NEVER_SPUN, RAPID_BLINK, NO_RAPID_BLINK, RECONNECT, DIRECTION }
 
 /** One foreground Wi-Fi connection. Only a human can observe the light and the motors.
  * The sender owns all state transitions. UI responses are tied to the displayed cycle. */
@@ -69,10 +69,14 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
         val current = latest
         if (stopPending || shown.round <= 0 || !shown.matches(current)) return false
         val allowed = when (choice) {
-            PilotChoice.CHECK_OR_END -> shown.phase == Phase.VERIFY || shown.phase == Phase.CHECK_STOP || shown.phase.idleExit
+            PilotChoice.CHECK_OR_END -> shown.phase == Phase.VERIFY || shown.phase == Phase.CHECK_STOP ||
+                shown.phase == Phase.VERIFY_DIRECTION || shown.phase.idleExit
             PilotChoice.NEVER_SPUN -> shown.round > confirmed &&
                 (shown.phase == Phase.VERIFY || shown.phase == Phase.CHECK_STOP)
             PilotChoice.RAPID_BLINK, PilotChoice.NO_RAPID_BLINK -> shown.phase.linkChoice
+            PilotChoice.DIRECTION -> !timed && current.phase == Phase.CHECK_LINK &&
+                shown.reconnectWaitMs == 0L && current.reconnectWaitMs == 0L &&
+                current.remainingMs > DirectionCheck.MIN_TIME_LEFT
             PilotChoice.RECONNECT -> !timed && current.phase == Phase.CHECK_LINK &&
                 shown.reconnectWaitMs == 0L && current.reconnectWaitMs == 0L && current.remainingMs > CENTER_MS
         }
@@ -102,6 +106,8 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
         var stopRemaining = 0
         var checkingLink = false
         var reconnectAllowedAt = Long.MAX_VALUE
+        var direction: DirectionCheck? = null
+        var directionChecked = false
         var reconnectedAt = -1L
         var cycle = TriggerCycle(tuning,mode)
         val stick = StickCheck()
@@ -118,6 +124,7 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                 if (requested && !video) { reason = "Camera link stalled"; break }
                 if (active && now >= activeDeadline) { reason = "Motor test time limit"; break }
                 if (!active && !stopPending && now >= idleDeadline) {
+                    if (direction?.started == true) { reason = "Direction check expired"; break }
                     cleanExit = confirmed > 0
                     reason = when {
                         cleanExit -> "Idle session ended"
@@ -149,6 +156,8 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                     stopOrigin = emergency
                     checkingLink = false
                     reconnectAllowedAt = Long.MAX_VALUE
+                    direction = null
+                    directionChecked = false
                     reconnectedAt = -1L
                     stopRemaining = STOP_PACKETS
                     stopId++
@@ -159,11 +168,29 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                 }
                 if (stopOrigin == null && !active && confirmed > 0 && response != null && !stopPending) {
                     when (response.choice) {
-                        PilotChoice.CHECK_OR_END, PilotChoice.RAPID_BLINK -> {
+                        PilotChoice.CHECK_OR_END -> if (response.shown.phase == Phase.VERIFY_DIRECTION) {
+                            if (direction?.verifying == true && controls.raw.centered() && controls.downAt < 0) {
+                                if (!routeOk()) { reason = "Wi-Fi changed"; break }
+                                direction = null
+                                directionChecked = true
+                                log.noteDirectionCheck()
+                                idleDeadline = now + IDLE_MS
+                            }
+                        } else {
                             cleanExit = true
-                            reason = if (response.choice == PilotChoice.RAPID_BLINK)
-                                "Rapid blinking reported after stop" else "Session ended"
+                            reason = "Session ended"
                             break
+                        }
+                        PilotChoice.RAPID_BLINK -> {
+                            cleanExit = true
+                            reason = "Rapid blinking reported after stop"
+                            break
+                        }
+                        PilotChoice.DIRECTION -> if (checkingLink && !timed && reconnectedAt < 0 &&
+                            now >= reconnectAllowedAt && now + DirectionCheck.MIN_TIME_LEFT < idleDeadline &&
+                            controls.raw.centered() && controls.downAt < 0) {
+                            direction = DirectionCheck(now)
+                            stick.reset()
                         }
                         PilotChoice.RECONNECT -> if (checkingLink && !timed && reconnectedAt < 0 &&
                             now >= reconnectAllowedAt && now + CENTER_MS < idleDeadline && controls.raw.centered()) {
@@ -189,7 +216,8 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                             // A light observation cannot restore control. Require the entire
                             // local stick and Triangle sequence again, with no extra time.
                             checkingLink = false
-                            if (reconnectedAt >= 0) log.noteLightCheck()
+                            if (directionChecked) log.noteDirectionLight()
+                            else if (reconnectedAt >= 0) log.noteLightCheck()
                             stick.reset()
                         }
                         PilotChoice.NEVER_SPUN -> Unit
@@ -207,6 +235,8 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                     stopRemaining > 0 -> TriggerOutput(Phase.STOPPING,MotorCommand.STOP,
                         progress=(STOP_PACKETS-stopRemaining+1)/STOP_PACKETS.toFloat(),stopOrigin=stopOrigin)
                     stopOrigin != null -> TriggerOutput(Phase.CHECK_STOP,stopOrigin=stopOrigin)
+                    direction != null -> direction.next(now,controls)
+                    checkingLink && directionChecked -> TriggerOutput(Phase.RECHECK_LINK,directionChecked=true)
                     checkingLink && reconnectedAt < 0 -> TriggerOutput(Phase.CHECK_LINK,
                         reconnectWaitMs = (reconnectAllowedAt - now).coerceAtLeast(0))
                     checkingLink && (stable < CENTER_MS || warmPackets < CENTER_PACKETS) ->
@@ -263,6 +293,12 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                         reconnectWaitMs = (reconnectAllowedAt - now).coerceAtLeast(0))
                         else TriggerOutput(Phase.STANDBY)
                 }
+                val directionSend = output.phase == Phase.DIRECTION && output.channels != Channels()
+                if (directionSend) {
+                    if (!routeOk()) { reason = "Wi-Fi changed"; break }
+                    val at = clock()
+                    if (!uiOk(at) || !videoOk(at)) { reason = "Direction check interrupted"; break }
+                }
                 val takeoff = output.command == MotorCommand.TAKEOFF
                 if (!active && !takeoff && stopOrigin == null && output.phase !in listOf(Phase.NEUTRAL,Phase.WAITING))
                     output = output.copy(remainingMs = idleDeadline-now)
@@ -280,6 +316,19 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                     (!active && beforeSend >= idleDeadline)) { reason = "Test interrupted"; break }
                 // A pilot stop arriving during input processing beats a pending launch or movement.
                 if (stopPending) continue
+                if (directionSend) {
+                    val channels = checkNotNull(direction).recheck(beforeSend,input())
+                    if (channels == null) {
+                        output = TriggerOutput(Phase.VERIFY_DIRECTION,remainingMs=idleDeadline-now)
+                    } else {
+                        if (latest.phase != Phase.DIRECTION) {
+                            log.noteDirection(beforeSend)
+                            idleDeadline = beforeSend + IDLE_MS
+                        }
+                        output = output.copy(channels=channels,remainingMs=idleDeadline-beforeSend)
+                    }
+                    if (stopPending || closed()) continue
+                }
                 if (takeoff && !active) {
                     // A send can fail after transmission. Always attempt a stop on error.
                     requested = true
@@ -311,7 +360,7 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
         } finally {
             // Only deliberate exits from confirmed idle or idle expiry can omit the cut.
             // Any cancellation, failure or unconfirmed landing ends the whole connection.
-            if (requested && (!cleanExit || active || closed() || stopPending || stopOrigin != null)) {
+            if (requested && (!cleanExit || active || direction?.started == true || closed() || stopPending || stopOrigin != null)) {
                 stopAttempted = true
                 val cut = TriggerOutput(Phase.STOP,MotorCommand.STOP,round=if (active) confirmed+1 else confirmed)
                 latest = cut
