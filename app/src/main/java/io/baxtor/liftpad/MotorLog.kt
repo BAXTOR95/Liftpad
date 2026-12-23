@@ -11,6 +11,10 @@ internal class MotorLog {
     private var first = -1L
     private var previous = -1L
     private var launch = -1L
+    private var landTime = -1L
+    private var stopTime = -1L
+    var ledMarkedAt = -1L
+    var landCause: LandCause? = null
     private var videoPort = -1
     private var controlPort = -1
     private var destination = -1
@@ -44,8 +48,8 @@ internal class MotorLog {
         when {
             data.contentEquals(reference[0]) -> if (launch < 0) centered++
             data.contentEquals(reference[1]) -> { if (launch < 0) launch = at; take++ }
-            data.contentEquals(reference[2]) -> land++
-            data.contentEquals(reference[3]) -> stop++
+            data.contentEquals(reference[2]) -> { if (landTime < 0) landTime = at; land++ }
+            data.contentEquals(reference[3]) -> { if (stopTime < 0) stopTime = at; stop++ }
             // After launch a partial trigger may change one height field by up to 12.
             data[10].toInt() != 0 || launch < 0 || data[6] != 128.toByte() || data[9] != 128.toByte() ||
                 (7..8).count { data[it] != 128.toByte() } > 1 ||
@@ -56,10 +60,19 @@ internal class MotorLog {
     fun summary(frames: Int): String {
         fun delay(a: Long, b: Long) = String.format(Locale.US,"%.2f s",(b-a)/1000.0)
         return buildString {
+            if (launch >= 0) {
+                append("Landing request  ·  ")
+                append(if (landTime < 0) "None sent" else landCause?.label ?: "Source unknown")
+                append("\nFrom takeoff    ")
+                append(if (landTime >= 0) "Land +${delay(launch,landTime)}" else "No land")
+                append(if (stopTime >= 0) "    ·    Stop +${delay(launch,stopTime)}" else "    ·    No stop sent")
+                append("\n\n")
+            }
             append("Camera frames  $frames    ·    Controls  $total")
             if (hello < 0) { append("\nNo startup packet sent."); return@buildString }
             if (first < 0) { append("\nNo controls sent."); return@buildString }
             append("\nUDP  $videoPort / $controlPort  →  $destination")
+            if (ledMarkedAt >= first) append("\nLED marked steady  ${delay(first,ledMarkedAt)} into controls")
             append("\nCamera only  ${delay(hello,first)}")
             if (launch >= 0) append("    ·    Centered  ${delay(first,launch)}")
             append("\nNeutral before launch  $centered")

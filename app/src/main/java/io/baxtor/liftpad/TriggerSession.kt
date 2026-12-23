@@ -8,6 +8,7 @@ internal class TriggerSession(private val cycle: TriggerCycle) {
     companion object {
         const val CAMERA_MS = 7060L
         const val CENTER_MS = 5000L
+        const val PRESTART_MS = CAMERA_MS + 30_000L
     }
     val log = MotorLog()
     @Volatile var latest = TriggerOutput(Phase.WAITING)
@@ -32,18 +33,22 @@ internal class TriggerSession(private val cycle: TriggerCycle) {
     ) {
         check(sent == 0 && latest.phase == Phase.WAITING)
         val start = clock()
-        val idleDeadline = start + 20_000L
-        val absoluteDeadline = start + 30_000L
+        val idleDeadline = start + PRESTART_MS
+        val absoluteDeadline = idleDeadline + 10_000L
         var next = start
         var check = start
-        var neutralSeen = false
+        val lights = LedCheck()
         var firstControl = -1L
         try {
             while (!closed()) {
                 val now = clock()
                 if (now < start || now - next > 120L) { reason = "Timing gap"; break }
                 if (now >= absoluteDeadline || (!requested && now >= idleDeadline)) {
-                    reason = if (firstControl < 0) "No fresh camera link" else "Time limit reached"
+                    reason = when {
+                        firstControl < 0 -> "No fresh camera link"
+                        lights.markedAt < 0 -> "LED check timed out"
+                        else -> "Time limit reached"
+                    }
                     break
                 }
                 if (!uiOk(now)) { reason = "Controller or app unavailable"; break }
@@ -54,7 +59,6 @@ internal class TriggerSession(private val cycle: TriggerCycle) {
                 val video = videoOk(now)
                 if (requested && !video) { reason = "Camera link stalled"; break }
                 val controls = input()
-                if (controls.lastEvent in start..now && controls.raw.centered()) neutralSeen = true
                 if (firstControl < 0) {
                     val remaining = CAMERA_MS - (now - start)
                     if (remaining > 0L || !video) {
@@ -74,7 +78,19 @@ internal class TriggerSession(private val cycle: TriggerCycle) {
                     elapsed < CENTER_MS || sent < 125 -> TriggerOutput(Phase.NEUTRAL,
                         progress = minOf(elapsed/CENTER_MS.toFloat(),sent/125f),
                         remainingMs = maxOf(CENTER_MS-elapsed,(125L-sent)*Wire.PERIOD_MS))
-                    video && !neutralSeen -> TriggerOutput(Phase.CENTER)
+                    !requested && !video -> {
+                        lights.reset()
+                        log.ledMarkedAt = -1L
+                        cycle.next(now,controls,false)
+                    }
+                    !requested && lights.markedAt < 0L -> {
+                        val wait = lights.waitPhase(now, controls)
+                        if (wait != null) TriggerOutput(wait, remainingMs = idleDeadline-now)
+                        else {
+                            log.ledMarkedAt = lights.markedAt
+                            cycle.next(now,controls,true)
+                        }
+                    }
                     else -> cycle.next(now,controls,video)
                 }
                 if (output.command == MotorCommand.STOP) {
@@ -88,7 +104,10 @@ internal class TriggerSession(private val cycle: TriggerCycle) {
                 if (output.command == MotorCommand.TAKEOFF) requested = true
                 write(output.packet())
                 if (output.command == MotorCommand.TAKEOFF) takeoffSends++
-                if (output.command == MotorCommand.LAND) landing = true
+                if (output.command == MotorCommand.LAND && !landing) {
+                    landing = true
+                    log.landCause = output.landCause
+                }
                 latest = output
                 sent++
                 next = maxOf(next + Wire.PERIOD_MS, clock()+15L)

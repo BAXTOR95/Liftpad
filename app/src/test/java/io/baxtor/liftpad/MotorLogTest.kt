@@ -7,6 +7,37 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 
 class MotorLogTest {
+    @Test fun sameTotalsCanComeFromEitherAnL2HoldOrTheTimer() {
+        // Two possible schedules for the observed counts. These offsets are synthetic.
+        // A few ms of scheduling jitter can add one packet to a fixed-duration phase.
+        for (manual in listOf(true,false)) {
+            val session = TriggerSession(TriggerCycle(Tuning()))
+            val launch = 14820L
+            val landTick = launch + if (manual) 5960L else 6000L
+            var now = 0L
+            val log = session.log
+            log.record(now,7070,7080,Wire.hello())
+            session.run({now},{
+                now += it
+                if (now == landTick) now += 6L
+                if (manual && now == landTick+1040L) now += 1L
+            },{false},{true},{true},{true},{
+                Sample(when {
+                    now in 12600L..13000L -> Pad(leftX=.7f)
+                    now in (launch-600L)..(launch+300L) -> Pad(r2=1f)
+                    manual && now >= landTick-600L -> Pad(l2=1f)
+                    else -> Pad()
+                },now)
+            },{log.record(now,7060,7080,it)})
+            val report = log.summary(174)
+            for (s in listOf("Controls  414","Neutral before launch  194","Takeoff  25",
+                "Land  26","Stop  24","Longest gap  46 ms","Mismatches  0","7.06 s","7.76 s"))
+                assertTrue(report,report.contains(s))
+            assertEquals(if (manual) LandCause.L2 else LandCause.TIMER,log.landCause)
+            assertTrue(report,report.contains(if (manual) "L2 hold" else "6 s timer"))
+        }
+    }
+
     @Test fun successfulSendsUseTwoPortsAndExplainExactlyOneCycle() {
         // Loopback only. Verify source ports, complete byte arrays and the report with a fake clock.
         val local = InetAddress.getByName("127.0.0.1")
@@ -30,7 +61,8 @@ class MotorLogTest {
                     assertEquals("cc5a01820236b7",receive(7070))
                     run.run({now},{now+=it},{false},{true},{true},{true},{
                         Sample(when (now) {
-                            in 12100L..13180L -> Pad(r2=1f)
+                            in 12100L..12220L -> Pad(leftY=.65f)
+                            in 12460L..13180L -> Pad(r2=1f)
                             in 14900L..15900L -> Pad(l2=1f)
                             else -> Pad()
                         }, now)
@@ -46,13 +78,14 @@ class MotorLogTest {
             }
         }
         assertEquals(7060L,times.first())
-        assertEquals(12700L,times[flags.indexOf(1)])
-        assertEquals(141,flags.indexOf(1))
+        assertEquals(13060L,times[flags.indexOf(1)])
+        assertEquals(150,flags.indexOf(1))
         assertEquals(25,flags.count { it==1 })
         assertEquals(25,flags.count { it==2 })
         assertEquals(List(24) { 4 },flags.takeLast(24))
         val report = run.log.summary(120)
-        for (s in listOf("7070 / 7060  →  7080","7.06 s","5.64 s","Neutral before launch  141",
+        for (s in listOf("7070 / 7060  →  7080","7.06 s","6.00 s","Neutral before launch  150",
+            "LED marked steady  5.20 s","L2 hold","Land +2.44 s","Stop +4.24 s",
             "Takeoff  25","Land  25","Stop  24","Longest gap  40 ms","Mismatches  0","Controls  ${flags.size}"))
             assertTrue(report, report.contains(s))
     }

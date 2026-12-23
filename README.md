@@ -1,14 +1,16 @@
-# Liftpad Lab 0.4.1
+# Liftpad Lab 0.4.2
 
-Liftpad Lab is a native Android app for testing the WiFiUFO camera connection and a DualSense control layout. The supplied APK updates **Liftpad Lab 0.4.0**, 0.3.1, 0.3.0 or 0.2.0. These releases use the same application ID (`io.baxtor.liftpad.lab`) and signing certificate. Android should offer an update. You can leave Lab installed. Liftpad 0.1.0 is a separate app with separate tuning settings. Copy any desired values from Tune before removing 0.1.0. The new APK keeps the Lab name so you can tell the installations apart.
+Liftpad Lab is a native Android app for testing the WiFiUFO camera connection and a DualSense control layout. The supplied APK updates **Liftpad Lab 0.4.1**, 0.4.0, 0.3.1, 0.3.0 or 0.2.0. These releases use the same application ID (`io.baxtor.liftpad.lab`) and signing certificate. Android should offer an update. You can leave Lab installed. Liftpad 0.1.0 is a separate app with separate tuning settings. Copy any desired values from Tune before removing 0.1.0. The new APK keeps the Lab name so you can tell the installations apart.
 
-This is a debug build for offline use and bench testing with all propellers removed. Keep the drone grounded. Takeoff, landing, emergency stop and behavior after signal loss are unverified.
+This is a debug build for offline use and bench testing with all propellers removed. Keep the drone grounded. The pilot observed the motors start once during a 0.4.1 test. Consistent startup, landing, emergency stop and behavior after signal loss remain unverified.
 
-## Diagnostic update in 0.4.1
+## Checking the LED and landing request in 0.4.2
 
-The 0.4.0 recording showed a complete local send cycle and live video. The motors stayed still. The pilot confirmed that they spun during the labeled RCFPVPro capture. The cause is still open. This update changes the timing of the optional motor test, keeps the same takeoff, land and stop bytes, and adds local send diagnostics. It does not increase throttle or repeat a takeoff after the initial burst.
+With 0.4.1, one session completed without motor movement. The motors spun on a later attempt after Live view and Bench test. The pilot saw the drone lights go steady. Each attempt sent 25 takeoff packets and 220 packets from the first takeoff through the final stop. That total fits a six second timed landing at the target rate of 25 packets per second. The old log cannot determine whether the timer, L2 or both requested landing, or which packet the drone acted on.
 
-In the labeled capture, the first control followed the camera request by 7.061 seconds. It took another 5.603 seconds and 138 centered frames before the first takeoff packet. The first two captures used shorter delays. Some of the delay may simply be the pilot navigating the app. Version 0.4.1 waits at least 7.06 seconds for the camera, then sends centered controls for at least 5 seconds and 125 packets before enabling the usual 0.6 second R2 hold. A human response adds time. Holding R2 during startup cannot queue a takeoff. Release it and wait for **Ready for R2**.
+The new motor test uses a single Wi-Fi session. It sends one camera request and waits at least 7.06 seconds for video. It then transmits centered controls for at least five seconds and 125 packets. These are the same types of traffic as Live view and a neutral Bench test. Opening all three screens separately also closes and reopens sockets and repeats the camera request. Whether those reconnects matter is unknown.
+
+During **Check drone LED**, the pilot marks a steady light by moving either stick halfway and releasing it while the triggers are released. The app keeps sending neutral controls. Only the pilot can see the drone’s LED. The gesture records a human observation. It cannot establish that the drone is ready to accept inputs. The app requires a fresh R2 hold after the check. A camera stall before the takeoff request clears the check. The test times out without a takeoff after about 37 seconds from the start of the session, including the camera wait. The time limits after a takeoff request are unchanged.
 
 The final screen shows completed local UDP sends and decoded camera frames. Take a screenshot before moving a stick. The test keeps no video or packet log on disk. It does not measure delivery or motor response.
 
@@ -16,6 +18,9 @@ The final screen shows completed local UDP sends and decoded camera frames. Take
 
 | Reading | Interpretation |
 | --- | --- |
+| Landing request | L2 hold, 6 s timer, or both if both conditions became true on the same control tick. None sent means the app logged no successful landing send. |
+| From takeoff | Time of the first successful local land and stop sends relative to the first successful local takeoff send. Motor behavior is unknown. |
+| LED marked steady | Time from the first centered control to the stick release marking a steady LED. The light may have changed earlier. |
 | UDP | Local camera and control ports, followed by the destination port. Expected values are 7070, 7060 and 7080. |
 | Camera only, Centered | Time between the local startup send and first control, then between the first control and first recognized takeoff request. |
 | Takeoff, Land, Stop | Number of matching packets. A typical uninterrupted cycle has about 25, 25 and 24. These are repeated packets for one cycle. |
@@ -46,8 +51,8 @@ These labels describe commands. There is no confirmation of motor state, altitud
 
 1. Disconnect the battery before removing all four propellers. Put the drone on a stable, level bench. Keep the original remote off and keep people, pets and loose objects clear. Make sure you can disconnect the battery safely without reaching over the motors. If you cannot, stay in Practice.
 2. Close RCFPVPro and PCAPdroid. Power on the drone and join its Wi-Fi. Open **Triggers**. Move a stick and release it. **Motor test** becomes available in the ready state. This separate test has two confirmations. Enabling the test starts the link. It does not request takeoff.
-3. While **Camera only** is counting down, move a stick slightly and release it so the app gets a new centered reading. Let **Centered controls** finish. Wait for **Ready for R2**. The test needs a recent camera image and a recognized controller. It times out without takeoff after 20 seconds. If you see **Release the controls**, let go of both sticks and triggers.
-4. Hold R2 fully for 0.6 seconds, then release it. Observe from a distance. Hold L2 fully for 0.6 seconds to request normal landing. Watch whether the motors slow during the landing request or only during the subsequent stop. Circle or the on-screen red button requests an early stop. Disconnect power after the test. If the response is unexpected, stop the test and disconnect power when safe.
+3. Let **Camera only** and **Centered controls** finish with controls released. At **Check drone LED**, wait until the light stays steady. With triggers released, move either stick halfway and release it. If the light never settles or starts flashing again, cancel with Circle. The test needs fresh camera images and a recognized controller.
+4. At **Ready for R2**, hold R2 fully for 0.6 seconds and release it at **Takeoff request**. For this check, hold L2 fully as soon as **Height control** appears and release it at **Landing request**. Observe whether the motors stop before the separate **Motor stop** phase. If behavior is unexpected, use Circle or the red stop control. Disconnect power as soon as it is safe. Read the landing source and times on the final screen.
 5. The test permits one cycle. There is no automatic rearming. To leave the summary, move a stick and release it. A new live run requires both confirmations again.
 
 Both gestures use an 85% threshold. Small vertical requests are capped at 12 steps either side of center, time out after 400 ms without fresh motion input and cannot adjust sideways motion or yaw. The initial R2 hold cannot also request climb. During the test, lift follows the height channel selected in Tune. Channel B versus C remains unverified. The action packets themselves keep all four channels centered.
@@ -164,6 +169,7 @@ All production Kotlin files are under `app/src/main/java/io/baxtor/liftpad/`.
 
 * `TriggerActivity.kt` separates offline practice and the real motor test.
 * `TriggerCycle.kt` implements the input gestures, time limits and mutually exclusive command encoding.
+* `LedCheck.kt` tracks the local stick gesture for the pilot’s LED observation.
 * `TriggerSession.kt` handles the startup delays, live one-cycle test, preconditions and stop sequence.
 * `MotorLog.kt` checks successful local sends against the captured action bytes and summarizes timing and port information.
 * `AndroidPad.kt` reads Android axes with alternate mappings for right stick and analog triggers.

@@ -125,6 +125,8 @@ class TriggerUiTest {
         val loop=shadowOf(Looper.getMainLooper())
         val log=MotorLog()
         log.record(0,7070,7080,Wire.hello())
+        log.ledMarkedAt=12260L
+        log.landCause=LandCause.L2
         var current=7060L
         for ((cmd, count) in listOf(MotorCommand.NONE to 145,MotorCommand.TAKEOFF to 25,
             MotorCommand.NONE to 42,MotorCommand.LAND to 25,MotorCommand.NONE to 20,MotorCommand.STOP to 24)) {
@@ -143,6 +145,7 @@ class TriggerUiTest {
         assertTrue(shown.any { it.text=="Test ended" })
         val details=shown.single { it.text.contains("Mismatches  0") }
         assertTrue(details.text.contains("Takeoff  25"))
+        assertTrue(details.text.contains("L2 hold"))
         assertFalse(shown.any { it.text=="Motor test…" || it.text.startsWith("Stop motors") })
         val pos=IntArray(2)
         details.getLocationOnScreen(pos)

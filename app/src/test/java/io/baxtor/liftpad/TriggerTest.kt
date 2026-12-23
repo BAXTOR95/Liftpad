@@ -92,7 +92,7 @@ class TriggerTest {
         val session=TriggerSession(TriggerCycle(Tuning()))
         fun run(
             route:(Long)->Boolean={true}, video:(Long)->Boolean={true}, ui:(Long)->Boolean={true},
-            read:(Long)->Pad={if(it<12460) Pad() else Pad(r2=1f)},
+            read:(Long)->Pad={when { it in 12100L..12220L -> Pad(leftX=.65f); it<12460 -> Pad(); else -> Pad(r2=1f) }},
             onSend:(ByteArray)->Unit={}
         ) {
             session.run({now},{now+=it},{closed},{route(now)},video,ui,
@@ -104,11 +104,13 @@ class TriggerTest {
         for (manual in listOf(false,true)) {
             val r=Rig()
             r.run(read={when {
+                it in 12100L..12220L -> Pad(rightY=-.6f)
                 it<12460 -> neutral
                 manual && it in 14660L..15460L -> down
                 else -> up
             }})
             val f=r.flags()
+            assertEquals(if(manual) LandCause.L2 else LandCause.TIMER, r.session.log.landCause)
             assertEquals(25,f.count {it==1})
             assertEquals(25,f.count {it==2})
             assertEquals(24,f.count {it==4})
@@ -149,7 +151,7 @@ class TriggerTest {
         assertTrue(r.flags().all{it==0})
         val idle=Rig()
         idle.run(read={neutral})
-        assertEquals(20000L,idle.now)
+        assertEquals(37060L,idle.now)
         assertTrue(idle.flags().all{it==0})
     }
     @Test fun requiresANewNeutralReportAfterConsent() {
@@ -167,7 +169,7 @@ class TriggerTest {
         val session=TriggerSession(TriggerCycle(Tuning()))
         val flags=mutableListOf<Int>()
         session.run({now},{now+=it; if(now==13260L) now+=1000L},{false},{true},{true},{true},
-            { Sample(if(now>=12460L) up else neutral,now) },{ flags.add(it[10].toInt()) })
+            { Sample(when { now in 12100L..12220L -> Pad(leftX=.7f); now>=12460L -> up; else -> neutral },now) },{ flags.add(it[10].toInt()) })
         assertEquals("Timing gap",session.reason)
         assertTrue(session.takeoffSends in 1..24)
         assertEquals(List(24){4},flags.takeLast(24))
@@ -177,7 +179,7 @@ class TriggerTest {
     @Test fun cameraThenCenteredControlsAndNoQueuedLaunch() {
         val r = Rig()
         val sends = mutableListOf<Long>()
-        r.run(read = { if (it in 1000L..14800L || it>=15700L) up else neutral },
+        r.run(read = { when { it in 1000L..14800L || it>=15700L -> up; it in 15000L..15200L -> Pad(leftX=.6f); else -> neutral } },
             onSend = { sends.add(r.now) })
         assertEquals(7060L, sends.first())
         val first = r.flags().indexOf(1)
@@ -214,5 +216,56 @@ class TriggerTest {
         assertTrue(r.flags().all {it==0})
         assertEquals(0,r.session.stopSends)
         assertTrue(r.now < 9000L)
+    }
+
+    @Test fun ledCheckRequiresMovementAfterPromptWithTriggersReleased() {
+        for (mode in 0..3) {
+            val rig=Rig()
+            rig.run(read={ when {
+                it<11500L && mode==0 -> Pad(leftX=.9f)
+                it in 12100L..12400L && mode==1 -> Pad(rightX=.15f)
+                it in 12100L..12400L && mode==2 -> Pad(leftY=.95f,l2=.6f)
+                it >= 13200L -> up
+                else -> neutral
+            }})
+            assertFalse(rig.session.requested)
+            assertEquals("LED check timed out",rig.session.reason)
+            assertTrue(rig.data.all { it.contentEquals(Wire.frame(Channels())) })
+        }
+    }
+
+    @Test fun videoGapBeforeLaunchRevokesCheckAndCancelsHold() {
+        val r=Rig()
+        r.run(video={ it !in 12620L..12940L })
+        assertFalse(r.session.requested)
+        assertEquals(-1L,r.session.log.ledMarkedAt)
+        assertTrue(r.flags().all { it==0 })
+    }
+
+    @Test fun aLateLightStillRequiresReleaseAndANewR2Hold() {
+        val r=Rig()
+        r.run(read={when{
+            it in 12800L..19000L -> up
+            it in 26300L..26600L -> Pad(leftX=-.9f)
+            it in 27500L..29000L -> up
+            else -> neutral
+        }})
+        assertTrue(r.session.log.ledMarkedAt in 26600L..26640L)
+        assertTrue(r.flags().indexOf(1)*40+7060>=28100)
+        assertEquals(25,r.session.takeoffSends)
+        assertEquals(24,r.session.stopSends)
+        assertEquals(LandCause.TIMER,r.session.log.landCause)
+    }
+
+    @Test fun coincidentDeadlineAndHoldAreReportedWithoutChoosingOne() {
+        val rig=Rig()
+        rig.run(read={when{
+            it in 12100L..12220L -> Pad(leftX=.6f)
+            it in 12460L..14000L -> up
+            it in 18460L..19460L -> down
+            else -> neutral
+        }})
+        assertEquals(LandCause.BOTH,rig.session.log.landCause)
+        assertEquals(25,rig.flags().count { it==2 })
     }
 }

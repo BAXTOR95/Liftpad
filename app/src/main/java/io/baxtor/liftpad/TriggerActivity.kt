@@ -285,19 +285,23 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         val phase = if (cancelling) Phase.STOP else result.phase
         val count = (result.remainingMs+999)/1000
         val pair = when (phase) {
-            Phase.CAMERA -> "Camera only  ·  $count s" to "Move a stick slightly and release it. Keep both triggers released."
-            Phase.NEUTRAL -> "Centered controls  ·  $count s" to "Wait for Ready for R2. An early press won’t start the test."
+            Phase.CAMERA -> "Camera only  ·  $count s" to "Keep both triggers released. Centered controls start next."
+            Phase.NEUTRAL -> "Centered controls  ·  $count s" to "Watch the drone lights. Leave the sticks and triggers alone until the LED check."
+            Phase.LED -> "Check drone LED  ·  $count s" to "Wait for a steady light. Then move either stick halfway and release it. Keep both triggers released."
+            Phase.RECENTER -> "Center the sticks" to "Release the stick to mark the LED steady. If it’s still blinking, cancel with Circle."
             Phase.WAITING -> if (live) "Connecting" to "Leave both triggers released. Waiting for a fresh camera image."
                 else "Connect your controller" to "Move a DualSense stick and let it return to center."
             Phase.CENTER -> "Release the controls" to "Move a stick, then release both sticks and triggers."
-            Phase.READY -> "Ready for R2" to "Keep the sticks centered. Hold R2 fully for 0.6 seconds."
+            Phase.READY -> "Ready for R2" to if (live) "If the light is still steady, hold R2 fully for 0.6 s. Otherwise cancel with Circle."
+                else "Keep the sticks centered. Hold R2 fully for 0.6 seconds."
             Phase.HOLD_R2 -> "Keep holding R2" to "Release now to cancel the takeoff request."
             Phase.START -> "Takeoff request" to "Release R2. The first pull only requests takeoff."
-            Phase.ACTIVE -> "Height control" to "Gently squeeze R2 or L2. Hold L2 fully to land."
+            Phase.ACTIVE -> "Height control" to if (live) "To check landing, release R2 and hold L2 fully for 0.6 s before the timer ends."
+                else "Gently squeeze R2 or L2. Hold L2 fully to land."
             Phase.HOLD_L2 -> "Keep holding L2" to "Requesting a normal landing after 0.6 seconds."
-            Phase.LAND -> "Landing request" to "Release both triggers. A motor stop follows this request."
-            Phase.SETTLE -> "Waiting to stop" to "Landing is unconfirmed. Keep clear of the motors."
-            Phase.STOP, Phase.DONE -> if (live) "Ending test" to "Keep clear. Check the motors and disconnect power."
+            Phase.LAND -> "Landing request" to "${result.landCause?.label ?: "Landing"}. Release both triggers. A separate stop follows."
+            Phase.SETTLE -> "Waiting to stop" to "Check from a distance. The separate stop request comes next."
+            Phase.STOP, Phase.DONE -> if (live) (if (session?.triggers?.requested == true) "Motor stop" else "Ending test") to "Keep clear. Check the motors and disconnect power."
                 else "Practice complete" to "Release both triggers to practice again."
         }
         title.text = if (end) "Test ended" else pair.first

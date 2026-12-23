@@ -8,14 +8,19 @@ internal enum class MotorCommand(val code: Int) {
     NONE(0), TAKEOFF(1), LAND(2), STOP(4)
 }
 
-internal enum class Phase { WAITING, CAMERA, NEUTRAL, CENTER, READY, HOLD_R2, START, ACTIVE, HOLD_L2, LAND, SETTLE, STOP, DONE }
+internal enum class Phase { WAITING, CAMERA, NEUTRAL, LED, RECENTER, CENTER, READY, HOLD_R2, START, ACTIVE, HOLD_L2, LAND, SETTLE, STOP, DONE }
+
+internal enum class LandCause(val label: String) {
+    L2("L2 hold"), TIMER("6 s timer"), BOTH("L2 and timer together")
+}
 
 internal data class TriggerOutput(
     val phase: Phase,
     val command: MotorCommand = MotorCommand.NONE,
     val channels: Channels = Channels(),
     val progress: Float = 0f,
-    val remainingMs: Long = 0L
+    val remainingMs: Long = 0L,
+    val landCause: LandCause? = null
 ) {
     fun packet(): ByteArray {
         require(command == MotorCommand.NONE || channels == Channels())
@@ -46,13 +51,15 @@ internal class TriggerCycle(private val tuning: Tuning) {
     private var lowering = -1L
     private var lastNeutral = -1L
     private var holding = -1L
+    private var landCause: LandCause? = null
 
     private fun enter(next: Phase, now: Long) {
         if (phase != next) { phase = next; since = now }
     }
 
     private fun command(now: Long, action: MotorCommand) =
-        TriggerOutput(phase, action, progress = ((now - since) / ACTION.toFloat()).coerceIn(0f,1f))
+        TriggerOutput(phase, action, progress = ((now - since) / ACTION.toFloat()).coerceIn(0f,1f),
+            landCause = if (action == MotorCommand.LAND) landCause else null)
 
     fun next(now: Long, s: Sample, ready: Boolean = true): TriggerOutput {
         require(now >= 0 && now >= last)
@@ -119,7 +126,14 @@ internal class TriggerCycle(private val tuning: Tuning) {
         val left = pad.l2 >= FULL && pad.r2 <= RELEASED && s.lastEvent > started
         if (!left) lowering = -1
         if (left && lowering < 0) lowering = now
-        if (now - started >= ACTIVE_LIMIT || (lowering >= 0 && now - lowering >= HOLD)) {
+        val timer = now - started >= ACTIVE_LIMIT
+        val held = lowering >= 0 && now - lowering >= HOLD
+        if (timer || held) {
+            landCause = when {
+                timer && held -> LandCause.BOTH
+                held -> LandCause.L2
+                else -> LandCause.TIMER
+            }
             enter(Phase.LAND, now)
             return command(now, MotorCommand.LAND)
         }
