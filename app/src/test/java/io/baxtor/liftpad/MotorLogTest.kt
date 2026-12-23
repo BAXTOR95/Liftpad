@@ -8,20 +8,20 @@ import java.net.InetAddress
 
 class MotorLogTest {
     @Test fun sameTotalsCanComeFromEitherAnL2HoldOrTheTimer() {
-        // Two possible schedules for the observed counts. These offsets are synthetic.
+        // Two possible schedules with the same counts and an unconfirmed landing. These offsets are synthetic.
         // A few ms of scheduling jitter can add one packet to a fixed-duration phase.
         for (manual in listOf(true,false)) {
             val session = TriggerSession(Tuning())
             val launch = 14820L
             val landTick = launch + if (manual) 5960L else 6000L
-            var now = 0L
+            var now = 20L
             val log = session.log
-            log.record(now,7070,7080,Wire.hello())
+            log.record(0,7070,7080,Wire.hello())
             session.run({now},{
                 now += it
                 if (now == landTick) now += 6L
                 if (manual && now == landTick+1040L) now += 1L
-            },{false},{true},{true},{true},{
+            },{false},{true},{it>=7060L},{true},{
                 Sample(when {
                     now in 12600L..13000L -> Pad(rightX=.7f)
                     now in (launch-600L)..(launch+300L) -> Pad(r2=1f)
@@ -30,7 +30,7 @@ class MotorLogTest {
                 },now)
             },{log.record(now,7060,7080,it)})
             val report = log.summary(174)
-            for (s in listOf("Controls  414","Neutral before launch  194","Takeoff  25",
+            for (s in listOf("Controls  494","Neutral before launch  194","Takeoff  25",
                 "Land  26","Stop  24","Longest gap  46 ms","Mismatches  0","7.06 s","7.76 s"))
                 assertTrue(report,report.contains(s))
             assertEquals(if (manual) LandCause.L2 else LandCause.TIMER,log.landCause)
@@ -42,7 +42,7 @@ class MotorLogTest {
         // Loopback only. Verify source ports, complete byte arrays and the report with a fake clock.
         val local = InetAddress.getByName("127.0.0.1")
         val run = TriggerSession(Tuning())
-        var now = 0L
+        var now = 20L
         val sender = MotorSender(local,run.log) { now }
         val times = mutableListOf<Long>()
         val flags = mutableListOf<Int>()
@@ -57,9 +57,11 @@ class MotorLogTest {
             }
             DatagramSocket(7070,local).use { camera ->
                 DatagramSocket(7060,local).use { control ->
+                    now = 0L
                     sender.send(camera,Wire.hello())
+                    now = 20L
                     assertEquals("cc5a01820236b7",receive(7070))
-                    run.run({now},{now+=it},{false},{true},{true},{true},{
+                    run.run({now},{now+=it},{false},{true},{it>=7060L},{true},{
                         Sample(when (now) {
                             in 12100L..12220L -> Pad(rightY=.65f)
                             in 12460L..13180L -> Pad(r2=1f)
@@ -85,7 +87,7 @@ class MotorLogTest {
         assertEquals(List(24) { 4 },flags.takeLast(24))
         val report = run.log.summary(120)
         for (s in listOf("7070 / 7060  →  7080","7.06 s","6.00 s","Neutral before launch  150",
-            "Stick centered  5.20 s","L2 hold","Land +2.44 s","Stop +4.24 s",
+            "Stick centered  5.20 s","L2 hold","Land +2.44 s","Stop +7.44 s",
             "Takeoff  25","Land  25","Stop  24","Longest gap  40 ms","Mismatches  0","Controls  ${flags.size}"))
             assertTrue(report, report.contains(s))
     }

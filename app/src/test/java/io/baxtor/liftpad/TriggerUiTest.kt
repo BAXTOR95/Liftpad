@@ -128,28 +128,38 @@ class TriggerUiTest {
         val loop=shadowOf(Looper.getMainLooper())
         val log=MotorLog()
         log.record(0,7070,7080,Wire.hello())
-        log.stickCenteredAt=12260L
-        log.landCause=LandCause.L2
-        var current=7060L
-        for ((cmd, count) in listOf(MotorCommand.NONE to 145,MotorCommand.TAKEOFF to 25,
-            MotorCommand.NONE to 42,MotorCommand.LAND to 25,MotorCommand.NONE to 20,MotorCommand.STOP to 24)) {
+        log.stickCenteredAt=5240L
+        var current=320L
+        fun send(cmd:MotorCommand, count:Int) {
             repeat(count) {
                 log.record(current,7060,7080,TriggerOutput(Phase.READY,cmd).packet())
                 current+=40
             }
         }
+        for (cause in listOf(LandCause.L2,LandCause.TIMER)) {
+            send(MotorCommand.NONE,145)
+            send(MotorCommand.TAKEOFF,25)
+            send(MotorCommand.NONE,if (cause==LandCause.L2) 42 else 125)
+            log.landCause=cause
+            send(MotorCommand.LAND,25)
+            send(MotorCommand.NONE,32)
+            log.confirmStationary(current)
+        }
+        send(MotorCommand.NONE,10)
         fun field(k:String,v:String) {
             a.javaClass.getDeclaredField(k).apply { isAccessible=true; set(a,v) }
         }
-        field("report",log.summary(155))
+        field("report",log.summary(214))
         field("headline",log.headline())
-        field("summary","Keep clear and disconnect power. Liftpad can’t verify motor response.")
+        field("summary","Session ended. Keep clear and disconnect power. Liftpad can’t verify motor response.")
         loop.idleFor(200,TimeUnit.MILLISECONDS)
         val shown=nodes(root).filterIsInstance<TextView>().filter { it.isShown }
-        assertTrue(shown.any { it.text=="L2 requested landing" })
+        assertTrue(shown.any { it.text=="2 runs confirmed by you" })
         val details=shown.single { it.text.contains("Mismatches  0") }
-        assertTrue(details.text.contains("Takeoff  25"))
+        assertTrue(details.text.contains("Takeoff  50"))
         assertTrue(details.text.contains("L2 hold"))
+        assertTrue(details.text.contains("6 s timer"))
+        assertTrue(details.text.contains("Stop  0"))
         assertFalse(shown.any { it.text=="Motor test…" || it.text.startsWith("Stop motors") })
         val pos=IntArray(2)
         details.getLocationOnScreen(pos)
@@ -164,7 +174,7 @@ class TriggerUiTest {
         a.dispatchGenericMotionEvent(e)
         e.recycle()
         loop.idleFor(100,TimeUnit.MILLISECONDS)
-        assertTrue(details.text.contains("Takeoff  25"))
+        assertTrue(details.text.contains("Takeoff  50"))
         shown.single { it.text=="Practice offline" }.performClick()
         loop.idleFor(100,TimeUnit.MILLISECONDS)
         assertTrue(nodes(root).filterIsInstance<TextView>().any { it.isShown && it.text=="PRACTICE" })
@@ -187,7 +197,18 @@ class TriggerUiTest {
         }
         set(a,"id",35)
         set(a,"link",inert)
+        val testFrame=Bitmap.createBitmap(640,480,Bitmap.Config.ARGB_8888)
+        testFrame.eraseColor(0xff132735.toInt())
+        val pen=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            textSize=28f
+            textAlign=android.graphics.Paint.Align.CENTER
+            color=0xff99b9c5.toInt()
+        }
+        Canvas(testFrame).drawText("Simulated camera",320f,250f,pen)
+        set(inert,"decoded",72)
+        set(run,"sent",158)
         fun show(output:TriggerOutput): List<String> {
+            inert.picture.set(Picture(testFrame,SystemClock.elapsedRealtime()))
             set(run,"latest",output)
             loop.idleFor(100,TimeUnit.MILLISECONDS)
             return nodes(root).filterIsInstance<TextView>().filter { it.isShown }.map { it.text.toString() }
@@ -197,6 +218,7 @@ class TriggerUiTest {
         assertTrue(wait.any { it.contains("Setup ends in 19 s") })
         assertFalse(wait.any { it.contains("Landing timer") })
         shot(root,"light-prompt")
+        set(run,"sent",273)
         set(run,"requested",true)
         val start=show(TriggerOutput(Phase.START,remainingMs=5960))
         assertTrue(start.contains("Release R2"))
@@ -209,6 +231,28 @@ class TriggerUiTest {
         val land=show(TriggerOutput(Phase.LAND,landCause=LandCause.L2))
         assertFalse(land.any { it.contains("Landing timer") })
         assertTrue(land.any { it.startsWith("L2 hold") })
+        assertFalse("All four motors stopped" in land)
+        val verifying=show(TriggerOutput(Phase.VERIFY,remainingMs=3200,landCause=LandCause.L2,round=1))
+        assertTrue(verifying.any { it.startsWith("Video live") })
+        assertTrue("Backup stop in 3.2 s" in verifying)
+        fun button(s:String)=nodes(root).filterIsInstance<Button>().single { it.text==s }
+        val stationary=button("All four motors stopped")
+        assertTrue(stationary.isEnabled && stationary.isShown)
+        assertFalse(button("End session").isShown)
+        shot(root,"motor-check")
+        set(a,"sample", Sample(Pad(r2=1f),SystemClock.uptimeMillis()))
+        loop.idleFor(100,TimeUnit.MILLISECONDS)
+        assertFalse(stationary.isEnabled)
+        set(a,"sample",Sample())
+        loop.idleFor(650,TimeUnit.MILLISECONDS)
+        assertFalse(stationary.isEnabled)
+        assertTrue(nodes(root).filterIsInstance<TextView>().any { it.text.startsWith("Video stalled") })
+        set(run,"confirmed",1)
+        val idle=show(TriggerOutput(Phase.STANDBY,remainingMs=28000,round=1))
+        assertTrue("Between runs" in idle)
+        assertFalse(stationary.isShown)
+        assertTrue(button("End session").isShown)
+        shot(root,"between-runs")
         set(run,"requested",false)
         life.pause().stop().destroy()
     }

@@ -1,17 +1,21 @@
 package io.baxtor.liftpad
 
-/** Only used by the explicitly enabled, propellers-off test. Its clock and output sink can
- * be replaced by a simulated link. No acknowledgment or motor state is provided by the drone. */
-internal class TriggerSession(tuning: Tuning) {
-    // Do not accept a caller's cycle. Offline practice never gets a sender.
-    private val cycle = TriggerCycle(tuning, practiceOnly = false)
-    // Approximate the startup seen in the labeled capture. Delays are an experiment,
-    // never a substitute for the camera, neutral-input and fresh R2 requirements.
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+/** One foreground Wi-Fi connection. Only a human can observe the light and the motors.
+ * The sender owns all state transitions. UI responses are tied to the displayed cycle. */
+internal class TriggerSession(private val tuning: Tuning) {
     companion object {
-        const val CAMERA_MS = 7060L
-        const val CENTER_MS = 5000L
-        const val PRESTART_MS = CAMERA_MS + 30_000L
+        const val CAMERA_TIMEOUT = 10_000L
+        const val CENTER_MS = 1000L
+        const val CENTER_PACKETS = 25
+        const val IDLE_MS = 30_000L
+        // Independent last resort if a cycle ever fails to advance.
+        const val MAX_CYCLE_MS = TriggerCycle.ACTIVE_LIMIT + TriggerCycle.ACTION + TriggerCycle.VERIFY_MS + 500L
     }
+    private val reply = AtomicReference<TriggerOutput?>(null)
+    private val started = AtomicBoolean(false)
     val log = MotorLog()
     @Volatile var latest = TriggerOutput(Phase.WAITING)
         private set
@@ -25,29 +29,57 @@ internal class TriggerSession(tuning: Tuning) {
         private set
     @Volatile var stopSends = 0
         private set
+    @Volatile var stopAttempted = false
+        private set
+    @Volatile var confirmed = 0
+        private set
     @Volatile var reason = ""
         private set
+
+    // VERIFY means "I see stationary motors". STANDBY means "end this confirmed idle session".
+    // No UI reply is allowed to request takeoff or suppress an emergency.
+    fun respond(shown: TriggerOutput): Boolean {
+        val current = latest
+        if (shown.phase != Phase.VERIFY && shown.phase != Phase.STANDBY) return false
+        if (shown.round <= 0 || current.phase != shown.phase || current.round != shown.round) return false
+        return reply.compareAndSet(null, shown)
+    }
 
     fun run(
         clock: () -> Long, pause: (Long) -> Unit, closed: () -> Boolean,
         routeOk: () -> Boolean, videoOk: (Long) -> Boolean, uiOk: (Long) -> Boolean,
         input: () -> Sample, write: (ByteArray) -> Unit
     ) {
-        check(sent == 0 && latest.phase == Phase.WAITING)
+        check(started.compareAndSet(false,true))
         val start = clock()
-        val idleDeadline = start + PRESTART_MS
-        val absoluteDeadline = idleDeadline + 10_000L
         var next = start
-        var check = start
-        val stick = StickCheck()
+        var checkRoute = start
+        var idleDeadline = start + CAMERA_TIMEOUT
+        var activeDeadline = Long.MAX_VALUE
         var firstControl = -1L
+        var stableAt = -1L
+        var warmPackets = 0
+        var active = false
+        var cleanExit = false
+        var cycle = TriggerCycle(tuning)
+        val stick = StickCheck()
         try {
             while (!closed()) {
                 val now = clock()
                 if (now < start || now - next > 120L) { reason = "Timing gap"; break }
-                if (now >= absoluteDeadline || (!requested && now >= idleDeadline)) {
+                if (!uiOk(now)) { reason = "Controller or app unavailable"; break }
+                if (now >= checkRoute) {
+                    if (!routeOk()) { reason = "Wi-Fi changed"; break }
+                    checkRoute = now + 360L
+                }
+                val video = videoOk(now)
+                if (requested && !video) { reason = "Camera link stalled"; break }
+                if (active && now >= activeDeadline) { reason = "Motor test time limit"; break }
+                if (!active && now >= idleDeadline) {
+                    cleanExit = confirmed > 0
                     reason = when {
-                        firstControl < 0 || latest.phase == Phase.WAITING -> "No fresh camera link"
+                        cleanExit -> "Idle session ended"
+                        firstControl < 0 || !video -> "No fresh camera link"
                         latest.phase == Phase.NEUTRAL -> "Setup ended during centered controls"
                         latest.phase == Phase.RECENTER -> "Right stick did not return to center in time"
                         stick.centeredAt < 0 -> "No stick confirmation"
@@ -56,76 +88,110 @@ internal class TriggerSession(tuning: Tuning) {
                     }
                     break
                 }
-                if (!uiOk(now)) { reason = "Controller or app unavailable"; break }
-                if (now >= check) {
-                    if (!routeOk()) { reason = "Wi-Fi changed"; break }
-                    check = now + 360L
-                }
-                val video = videoOk(now)
-                if (requested && !video) { reason = "Camera link stalled"; break }
-                val controls = input()
                 if (firstControl < 0) {
-                    val remaining = CAMERA_MS - (now - start)
-                    if (remaining > 0L || !video) {
-                        latest = if (remaining > 0L) TriggerOutput(Phase.CAMERA,
-                            progress = (now-start)/CAMERA_MS.toFloat(), remainingMs = remaining)
-                        else TriggerOutput(Phase.WAITING)
-                        val wait = if (remaining > 0) minOf(Wire.PERIOD_MS,remaining) else Wire.PERIOD_MS
-                        next = minOf(idleDeadline,now+wait)
+                    if (!video) {
+                        latest = TriggerOutput(Phase.CAMERA, remainingMs = idleDeadline-now)
+                        next = minOf(idleDeadline, now+Wire.PERIOD_MS)
                         pause((next-clock()).coerceAtLeast(1L))
                         continue
                     }
                     firstControl = now
                     next = now
+                    idleDeadline = now + IDLE_MS
                 }
-                val elapsed = now - firstControl
-                val step = when {
-                    elapsed < CENTER_MS || sent < 125 -> TriggerOutput(Phase.NEUTRAL,
-                        progress = minOf(elapsed/CENTER_MS.toFloat(),sent/125f),
-                        remainingMs = maxOf(CENTER_MS-elapsed,(125L-sent)*Wire.PERIOD_MS))
-                    !requested && !video -> {
-                        stick.reset()
-                        log.stickCenteredAt = -1L
-                        cycle.next(now,controls,false)
-                    }
-                    !requested && stick.centeredAt < 0L -> {
-                        val wait = stick.waitPhase(now, controls)
-                        if (wait != null) TriggerOutput(wait)
-                        else {
-                            log.stickCenteredAt = stick.centeredAt
-                            cycle.next(now,controls,true)
-                        }
-                    }
-                    else -> cycle.next(now,controls,video)
+                val controls = input()
+                val response = reply.getAndSet(null)?.takeIf {
+                    it.phase == latest.phase && it.round == latest.round
                 }
-                // This is the setup deadline, never an estimate of LED status.
-                val output = if (!requested && step.command == MotorCommand.NONE &&
-                    step.phase != Phase.NEUTRAL) step.copy(remainingMs = idleDeadline-now) else step
-                if (output.command == MotorCommand.STOP) {
-                    reason = if (landing) "Cycle complete" else "Input interrupted"
+                if (!active && confirmed > 0 && response?.phase == Phase.STANDBY) {
+                    cleanExit = true
+                    reason = "Session ended"
                     break
                 }
+                if (!video) {
+                    stableAt = -1L
+                    warmPackets = 0
+                    stick.reset()
+                    log.stickCenteredAt = -1L
+                    cycle = TriggerCycle(tuning)
+                } else if (stableAt < 0) stableAt = now
+                val stable = now-stableAt
+                var output = when {
+                    !video -> TriggerOutput(Phase.WAITING, remainingMs = idleDeadline-now)
+                    stable < CENTER_MS || warmPackets < CENTER_PACKETS -> TriggerOutput(Phase.NEUTRAL,
+                        progress = minOf(stable/CENTER_MS.toFloat(), warmPackets/CENTER_PACKETS.toFloat()),
+                        remainingMs = maxOf(CENTER_MS-stable,(CENTER_PACKETS-warmPackets)*Wire.PERIOD_MS))
+                    !active && stick.centeredAt < 0 -> {
+                        val gate = stick.waitPhase(now, controls)
+                        when {
+                            gate == null -> {
+                                if (!requested) log.stickCenteredAt = stick.centeredAt
+                                cycle.next(now,controls)
+                            }
+                            gate == Phase.CHECK_STICK && confirmed > 0 -> TriggerOutput(Phase.STANDBY)
+                            else -> TriggerOutput(gate)
+                        }
+                    }
+                    else -> cycle.next(now,controls)
+                }
+                if (output.phase == Phase.STOP) {
+                    reason = if (latest.phase == Phase.VERIFY && latest.remainingMs <= Wire.PERIOD_MS+120)
+                        "Motor stop unconfirmed" else "Input interrupted"
+                    break
+                }
+                // Check the timer and fault paths BEFORE accepting the pilot's observation.
+                if (output.phase == Phase.VERIFY && response?.phase == Phase.VERIFY &&
+                    controls.raw.centered() && output.remainingMs > clock()-now) {
+                    confirmed++
+                    log.confirmStationary(now)
+                    active = false
+                    landing = false
+                    activeDeadline = Long.MAX_VALUE
+                    idleDeadline = now + IDLE_MS
+                    stick.reset()
+                    cycle = TriggerCycle(tuning)
+                    output = TriggerOutput(Phase.STANDBY)
+                }
+                val takeoff = output.command == MotorCommand.TAKEOFF
+                if (!active && !takeoff && output.phase !in listOf(Phase.NEUTRAL,Phase.WAITING))
+                    output = output.copy(remainingMs = idleDeadline-now)
+                if (takeoff && !active) {
+                    // Do not rely on the periodic route check for a new takeoff.
+                    if (!routeOk()) { reason = "Wi-Fi changed"; break }
+                    val finalCheck = clock()
+                    if (!videoOk(finalCheck) || !uiOk(finalCheck)) {
+                        reason = "Link interrupted before takeoff"
+                        break
+                    }
+                }
                 val beforeSend = clock()
-                if (closed() || beforeSend - now > 100L || beforeSend >= absoluteDeadline ||
-                    (!requested && beforeSend >= idleDeadline)) { reason = "Test interrupted"; break }
-                // Set before the send, so a send that throws still causes a stop attempt.
-                if (output.command == MotorCommand.TAKEOFF) requested = true
+                if (closed() || beforeSend-now > 100L || beforeSend >= activeDeadline ||
+                    (!active && beforeSend >= idleDeadline)) { reason = "Test interrupted"; break }
+                if (takeoff && !active) {
+                    // A send can fail after transmission. Always attempt a stop on error.
+                    requested = true
+                    active = true
+                    activeDeadline = now + MAX_CYCLE_MS
+                }
+                val round = if (active) confirmed+1 else confirmed
                 write(output.packet())
-                if (output.command == MotorCommand.TAKEOFF) takeoffSends++
+                if (video && warmPackets < CENTER_PACKETS) warmPackets++
+                if (takeoff) takeoffSends++
                 if (output.command == MotorCommand.LAND && !landing) {
                     landing = true
                     log.landCause = output.landCause
                 }
-                latest = output
+                latest = output.copy(round = round)
                 sent++
                 next = maxOf(next + Wire.PERIOD_MS, clock()+15L)
-                next = minOf(next, if (requested) absoluteDeadline else idleDeadline)
+                next = minOf(next, if (active) activeDeadline else idleDeadline)
                 pause((next-clock()).coerceAtLeast(1L))
             }
         } finally {
-            // The bench run is strictly one-shot. No reconnect, no retry of takeoff,
-            // and never send neutral, takeoff or landing after the first motor stop.
-            if (requested) {
+            // Only deliberate exits from confirmed idle or idle expiry can omit the cut.
+            // Any cancellation, failure or unconfirmed landing ends the whole connection.
+            if (requested && (!cleanExit || active || closed())) {
+                stopAttempted = true
                 val cut = TriggerOutput(Phase.STOP,MotorCommand.STOP)
                 latest = cut
                 val bytes = cut.packet()

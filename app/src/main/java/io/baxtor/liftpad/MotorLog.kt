@@ -10,7 +10,12 @@ internal class MotorLog {
     private var hello = -1L
     private var first = -1L
     private var previous = -1L
+    private var firstLaunch = -1L
     private var launch = -1L
+    private var observed = -1L
+    private var cycles = 0
+    private var confirmations = 0
+    private val history = ArrayDeque<String>()
     private var landTime = -1L
     private var stopTime = -1L
     var stickCenteredAt = -1L
@@ -47,7 +52,17 @@ internal class MotorLog {
         if (source != 7060 || dest != 7080 || !Wire.valid(data)) { different++; return }
         when {
             data.contentEquals(reference[0]) -> if (launch < 0) centered++
-            data.contentEquals(reference[1]) -> { if (launch < 0) launch = at; take++ }
+            data.contentEquals(reference[1]) -> {
+                if (launch < 0 || observed >= 0) {
+                    if (firstLaunch < 0) firstLaunch = at
+                    if (observed >= 0) landCause = null
+                    launch = at
+                    landTime = -1L
+                    observed = -1L
+                    cycles++
+                }
+                take++
+            }
             data.contentEquals(reference[2]) -> { if (landTime < 0) landTime = at; land++ }
             data.contentEquals(reference[3]) -> { if (stopTime < 0) stopTime = at; stop++ }
             // After launch a partial trigger may change one height field by up to 12.
@@ -57,8 +72,21 @@ internal class MotorLog {
         }
     }
 
+    // Timestamps describe local operations. This is a pilot report, never telemetry.
+    private fun delay(a: Long, b: Long) = String.format(Locale.US,"%.2f s",(b-a)/1000.0)
+
+    fun confirmStationary(at: Long) {
+        if (launch < 0 || landTime < 0 || observed >= 0) return
+        observed = at
+        confirmations++
+        if (history.size == 3) history.removeFirst()
+        history.addLast("Run $cycles   ·   ${landCause?.label ?: "Land"} +${delay(launch,landTime)}   ·   Checked +${delay(launch,at)}")
+    }
+
     fun headline(): String = when {
         launch < 0 -> "No takeoff sent"
+        observed >= 0 && stopTime < 0 -> if (confirmations == 1) "1 run confirmed by you" else "$confirmations runs confirmed by you"
+        observed >= 0 -> "Stop requested after check"
         stopTime < 0 -> "Stop send failed"
         landTime < 0 -> "Stop requested"
         landCause == LandCause.L2 -> "L2 requested landing"
@@ -68,9 +96,14 @@ internal class MotorLog {
     }
 
     fun summary(frames: Int): String {
-        fun delay(a: Long, b: Long) = String.format(Locale.US,"%.2f s",(b-a)/1000.0)
         return buildString {
-            if (launch >= 0) {
+            if (history.isNotEmpty()) {
+                append("Motor checks by pilot  $confirmations / $cycles\n")
+                for (entry in history) append("$entry\n")
+                if (observed >= 0 && stopTime >= 0) append("Emergency stop after confirmation\n")
+                append("\n")
+            }
+            if (launch >= 0 && observed < 0) {
                 append("Landing request  ·  ")
                 append(if (landTime < 0) "None sent" else landCause?.label ?: "Source unknown")
                 append("\nFrom takeoff    ")
@@ -84,7 +117,7 @@ internal class MotorLog {
             append("\nUDP  $videoPort / $controlPort  →  $destination")
             if (stickCenteredAt >= first) append("\nStick centered  ${delay(first,stickCenteredAt)} into controls")
             append("\nCamera only  ${delay(hello,first)}")
-            if (launch >= 0) append("    ·    Centered  ${delay(first,launch)}")
+            if (firstLaunch >= 0) append("    ·    Centered  ${delay(first,firstLaunch)}")
             append(if (launch >= 0) "\nNeutral before launch  $centered" else "\nNeutral packets  $centered")
             append("\nTakeoff  $take    ·    Land  $land    ·    Stop  $stop")
             append("\nLongest gap  $maxGap ms    ·    Mismatches  $different")

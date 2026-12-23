@@ -7,7 +7,7 @@ import org.junit.Test
  * These do not estimate what the pilot saw, or whether a motor responded. No I/O. */
 class TriggerReplayTest {
     private fun rehearse(first: Long, stick: Long, launch: Long? = null, manual: Boolean = false): TriggerSession {
-        var now = 0L
+        var now = 20L
         val session = TriggerSession(Tuning())
         val start = launch?.let { it+first }
         val down = if (manual) start!!+3360 else null
@@ -23,7 +23,10 @@ class TriggerReplayTest {
                 if (now == down+1640) now+=4
                 if (now == down+2480) now+=3
             }
-        },{false},{true},{it>=first},{true},{
+        },{
+            // A manual cancellation at the old 0.4.2 cutoff should still stop immediately.
+            start != null && now >= start + (if (manual) 5840L else 7800L)
+        },{true},{it>=first},{true},{
             val pad = when {
                 now-first in (stick-240) until stick -> Pad(rightX=.7f)
                 start!=null && now in start-600..start+350 -> Pad(r2=1f)
@@ -53,7 +56,7 @@ class TriggerReplayTest {
         assertEquals("Setup ended without a full R2 hold",session.reason)
         assertFalse(session.requested)
         assertFalse("LED" in report || "steady" in report)
-        for (s in listOf("Controls  701","Neutral packets  701","Stick centered  11.56 s",
+        for (s in listOf("Controls  750","Neutral packets  750","Stick centered  11.56 s",
             "Takeoff  0","Land  0","Stop  0","Mismatches  0")) assertTrue(report, s in report)
     }
 

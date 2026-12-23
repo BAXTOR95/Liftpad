@@ -80,18 +80,19 @@ class TriggerTest {
         assertEquals(MotorCommand.NONE,c.next(910,Sample(up,910)).command)
         c.next(1010,Sample(down,1010))
         assertEquals(MotorCommand.LAND,c.next(1610,Sample(down,1010)).command)
-        assertEquals(Phase.SETTLE,c.next(2610,Sample(up,2610)).phase)
-        assertEquals(MotorCommand.STOP,c.next(3410,Sample(up,3410)).command)
-        assertEquals(MotorCommand.STOP,c.next(5100,Sample(up,5100)).command)
+        assertEquals(Phase.VERIFY,c.next(2610,Sample(up,2610)).phase)
+        assertEquals(MotorCommand.NONE,c.next(3410,Sample(up,3410)).command)
+        assertEquals(MotorCommand.STOP,c.next(6610,Sample(up,6610)).command)
     }
 
     private class Rig {
-        var now=0L
+        var now=20L
         var closed=false
         val data=mutableListOf<ByteArray>()
         val session=TriggerSession(Tuning())
+        // Simulate the historical first video readiness on a 40 ms polling grid.
         fun run(
-            route:(Long)->Boolean={true}, video:(Long)->Boolean={true}, ui:(Long)->Boolean={true},
+            route:(Long)->Boolean={true}, video:(Long)->Boolean={it>=7060L}, ui:(Long)->Boolean={true},
             read:(Long)->Pad={when { it in 12100L..12220L -> Pad(rightX=.65f); it<12460 -> Pad(); else -> Pad(r2=1f) }},
             onSend:(ByteArray)->Unit={}
         ) {
@@ -124,7 +125,7 @@ class TriggerTest {
     @Test fun stopWinsOnDisconnectCameraLossRouteChangeAndUiTimeout() {
         for (mode in 0..3) {
             val r=Rig()
-            r.run(route={mode!=0 || it<13220}, video={mode!=1 || it<13220},
+            r.run(route={mode!=0 || it<13220}, video={it>=7060L && (mode!=1 || it<13220)},
                 ui={mode!=2 || it<13220}, onSend={if(mode==3 && r.now>=13180) r.closed=true})
             assertTrue(r.session.requested)
             assertFalse(r.session.landing)
@@ -165,7 +166,7 @@ class TriggerTest {
     }
 
     @Test fun schedulerStallTerminatesWithStopOnly() {
-        var now=0L
+        var now=20L
         val session=TriggerSession(Tuning())
         val flags=mutableListOf<Int>()
         session.run({now},{now+=it; if(now==13260L) now+=1000L},{false},{true},{true},{true},

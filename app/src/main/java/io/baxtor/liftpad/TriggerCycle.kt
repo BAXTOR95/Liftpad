@@ -8,7 +8,7 @@ internal enum class MotorCommand(val code: Int) {
     NONE(0), TAKEOFF(1), LAND(2), STOP(4)
 }
 
-internal enum class Phase { WAITING, CAMERA, NEUTRAL, CHECK_STICK, RECENTER, CENTER, READY, HOLD_R2, START, ACTIVE, HOLD_L2, LAND, SETTLE, STOP, DONE }
+internal enum class Phase { WAITING, CAMERA, NEUTRAL, CHECK_STICK, RECENTER, CENTER, READY, HOLD_R2, START, ACTIVE, HOLD_L2, LAND, SETTLE, VERIFY, STANDBY, STOP, DONE }
 
 internal enum class LandCause(val label: String) {
     L2("L2 hold"), TIMER("6 s timer"), BOTH("L2 and timer together")
@@ -20,7 +20,8 @@ internal data class TriggerOutput(
     val channels: Channels = Channels(),
     val progress: Float = 0f,
     val remainingMs: Long = 0L,
-    val landCause: LandCause? = null
+    val landCause: LandCause? = null,
+    val round: Int = 0
 ) {
     fun packet(): ByteArray {
         require(command == MotorCommand.NONE || channels == Channels())
@@ -38,7 +39,8 @@ internal class TriggerCycle(private val tuning: Tuning, private val practiceOnly
         const val HOLD = 600L
         const val ACTION = 1000L
         const val ACTIVE_LIMIT = 6000L
-        const val SETTLE = 800L
+        const val SETTLE = 800L // Offline animation only
+        const val VERIFY_MS = 4000L
         private const val FULL = .85f
         private const val RELEASED = .05f
     }
@@ -121,7 +123,13 @@ internal class TriggerCycle(private val tuning: Tuning, private val practiceOnly
         // Loss of readiness after the takeoff request is terminal. Never try to relaunch.
         if (!ready || !valid) enter(Phase.STOP, now)
         if (phase == Phase.STOP) return command(now, MotorCommand.STOP)
-        if (phase == Phase.LAND && now - since >= ACTION) enter(Phase.SETTLE, now)
+        if (phase == Phase.LAND && now - since >= ACTION)
+            enter(if (practiceOnly) Phase.SETTLE else Phase.VERIFY, now)
+        if (phase == Phase.VERIFY) {
+            val remaining = VERIFY_MS - (now - since)
+            if (remaining > 0L) return TriggerOutput(phase, remainingMs = remaining, landCause = landCause)
+            enter(Phase.STOP, now)
+        }
         if (phase == Phase.SETTLE && now - since >= SETTLE) enter(Phase.STOP, now)
         if (phase == Phase.STOP) return command(now, MotorCommand.STOP)
         if (phase == Phase.LAND) return command(now, MotorCommand.LAND)
