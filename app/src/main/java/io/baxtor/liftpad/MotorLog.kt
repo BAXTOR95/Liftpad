@@ -17,6 +17,8 @@ internal class MotorLog {
     private var confirmations = 0
     private val history = ArrayDeque<String>()
     private var landTime = -1L
+    private var landRequests = 0
+    private var lastRetry = -1L
     private var runTakeoffs = 0
     private var runLift = 0
     private val landCounts = mutableListOf<Int>()
@@ -65,6 +67,8 @@ internal class MotorLog {
                     if (observed >= 0) landCause = null
                     launch = at
                     landTime = -1L
+                    landRequests = 0
+                    lastRetry = -1L
                     runTakeoffs = 0
                     runLift = 0
                     landCounts.clear()
@@ -88,12 +92,28 @@ internal class MotorLog {
         }
     }
 
+    // Called immediately after recording the first successful send for a gesture or timer.
+    // A held press can have two bursts while still being a single request.
+    fun noteLandingRequest(number: Int, cause: LandCause?) {
+        if (number == 1) landCause = cause else lastRetry = previous
+        landRequests = number
+    }
+
     // Timestamps describe local operations. This is a pilot report, never telemetry.
     private fun delay(a: Long, b: Long) = String.format(Locale.US,"%.2f s",(b-a)/1000.0)
 
     private fun runPackets(): String {
-        val counts = if (landCounts.isEmpty()) "0" else landCounts.joinToString(" + ")
-        return "Takeoff $runTakeoffs    ·    Land $counts    ·    Lift $runLift"
+        val counts = when {
+            landCounts.isEmpty() -> "0"
+            landCounts.size <= 4 -> landCounts.joinToString(" + ")
+            else -> "${landCounts.sum()} total"
+        }
+        val requests = when {
+            landRequests == 0 -> ""
+            landRequests == 1 -> "\n1 landing request"
+            else -> "\n$landRequests landing requests   ·   Last retry +${delay(launch,lastRetry)}"
+        }
+        return "Takeoff $runTakeoffs    ·    Land $counts    ·    Lift $runLift$requests"
     }
 
     fun confirmStationary(at: Long) {

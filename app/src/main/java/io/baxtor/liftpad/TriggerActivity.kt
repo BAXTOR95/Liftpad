@@ -171,7 +171,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         }
         guide("Triangle",mint,"Hold for 0.6 s to request takeoff. Release to use the triggers.")
         guide("R2 / L2",blue,"Squeeze R2 to climb or L2 to descend. Release to center.")
-        guide("Cross (X)",light,"Tap to request landing. Hold through the first request for one more.")
+        guide("Cross (X)",light,"Tap to land. Hold for a second burst. Press again at the motor check to retry.")
         guide("Circle",red,"Emergency stop. Ends a live test or resets practice.")
         instructions.addView(label("Practice is offline. Motor tests default to manual landing and stop. Vertical input centers after 0.4 s without new axis input.",13,muted),fill())
         body.addView(instructions,fill())
@@ -224,7 +224,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         val choose = stack().apply { setPadding(dp(22),dp(12),dp(22),dp(8)) }
         choose.addView(label("Triangle can start the motors. In manual mode there is no landing or stop timer. Press Cross to land. If motors keep spinning, press Circle immediately. Stop requests may fail.",15,amber),fill())
         choose.gap()
-        choose.addView(label("Close RCFPVPro and PCAPdroid. Keep the remote off. Use a level bench and stay clear of the motors. If the light keeps flashing, cancel with Circle.",14),fill())
+        choose.addView(label("Close RCFPVPro and PCAPdroid. Keep the remote off. Use a level bench and stay clear of the motors. Cancel with Circle if the light blinks rapidly or you’re unsure.",14),fill())
         fun check(s: String) = CheckBox(this).apply {
             text = s; setTextColor(light); textSize = 14f; minHeight = dp(58)
             choose.addView(this,fill())
@@ -364,13 +364,13 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         val pair = when (phase) {
             Phase.CAMERA -> "Waiting for video" to "Keep the controls released. Setup continues as soon as fresh camera frames arrive."
             Phase.NEUTRAL -> "Sending neutral  ·  $count s" to "Keep the controls released. Watch the light on the drone."
-            Phase.CHECK_STICK -> "Wait for a steady light" to "When the drone’s light stays solid, move the right stick halfway and release. If it keeps blinking, cancel with Circle."
-            Phase.RECENTER -> "Release the right stick" to "The stick only confirms your input. If the light is blinking, press Circle to cancel."
+            Phase.CHECK_STICK -> "Check the right stick" to "A solid light or slow blink can’t confirm readiness. If blinking rapidly or unsure, cancel with Circle. Otherwise move the right stick halfway and release."
+            Phase.RECENTER -> "Release the right stick" to "This checks your controller only. If the light blinks rapidly or you’re unsure, cancel with Circle."
             Phase.WAITING -> if (live) "Connecting" to "Leave both triggers released. Waiting for a fresh camera image."
                 else "Connect your controller" to "Move a DualSense stick and let it return to center."
             Phase.CENTER -> "Release the controls" to "Center both sticks and release the triggers and buttons."
             Phase.READY -> "Ready for Triangle" to if (live)
-                "If blinking, cancel with Circle. If solid, hold Triangle for 0.6 s to request takeoff. Cross requests landing."
+                "If blinking rapidly or unsure, cancel with Circle. Hold Triangle for 0.6 s to request takeoff. Cross requests landing."
                 else "Keep the controls centered. Hold Triangle for 0.6 s to practice takeoff."
             Phase.HOLD_TRIANGLE -> "Keep holding Triangle" to "Release now to cancel the takeoff request."
             Phase.START -> "Takeoff requested" to "Release Triangle. Keep the triggers centered. Cross requests landing."
@@ -379,21 +379,21 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
                 else "Try the full trigger range. Press Cross (X) to practice landing."
             Phase.LAND -> when (result.landStep) {
                 LandStep.HOLD_FOR_SECOND -> "Landing request" to if (live)
-                    "Keep Cross held for one more request. If all motors stop, release now."
-                    else "Release Cross for one request. Keep holding for a second."
+                    "Keep Cross held for a second burst. Release now if all motors stop."
+                    else "Release Cross for one burst. Keep holding for two."
                 LandStep.SECOND -> "Release Cross" to if (live)
-                    "Second landing request. If motors keep spinning, press Circle now."
-                    else "Second practice request. Release the controls."
+                    "Sending the second burst. If motors keep spinning, press Circle now."
+                    else "Second practice burst. Release the controls."
                 LandStep.SINGLE -> "Landing request" to if (live)
                     "${result.landCause?.label ?: "Landing"}. Release the controls. Watch all four motors from a distance."
-                    else "Release the controls to finish practice."
+                    else "Release the controls. Wait for the retry prompt."
             }
-            Phase.VERIFY -> "Check all four motors" to if (sample.raw.centered())
-                "Still spinning? Press Circle now. Only confirm if every motor has stopped."
-                else "Release the controls. If any motor is spinning, press Circle now."
+            Phase.VERIFY -> if (live) "Check all four motors" to when {
+                !sample.raw.centered() -> "Release the controls. If any motor is spinning, press Circle now."
+                else -> "Still spinning? Press Circle now. Cross can retry landing. Confirm only when all four motors have stopped."
+            } else "Practice motor check" to "Release Cross and press it again to retry landing. Press Circle to reset practice."
             Phase.STANDBY -> "Between runs" to
-                "If the light stays solid, move the right stick halfway and release. Wait for the Triangle prompt. If blinking, end the session."
-            Phase.SETTLE -> "Finishing practice" to "Keep the controls released."
+                "If blinking rapidly or unsure, end the session. For another run, move the right stick halfway and release. Wait for the Triangle prompt."
             Phase.STOP, Phase.DONE -> if (live) (if (session?.triggers?.stopAttempted == true || cancelling && session?.triggers?.requested == true) "Emergency stop" else "Ending test") to "Keep clear. Check the motors and disconnect power."
                 else "Practice complete" to "Release the controls to practice again."
         }
@@ -450,7 +450,16 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
             phase == Phase.ACTIVE -> if (live) "Run ${result.round}   ·   $vertical" else "Practice   ·   $vertical"
             live && phase == Phase.CAMERA -> "Camera timeout in $count s"
             live && phase == Phase.STANDBY -> "Run ${result.round} checked by you   ·   Idle limit $count s"
-            live && phase == Phase.VERIFY -> "Run ${result.round}   ·   ${result.landCause?.label ?: "Landing"}"
+            phase == Phase.LAND || phase == Phase.VERIFY -> {
+                val source = if (live) "Run ${result.round}" else "Offline"
+                val action = when {
+                    result.landAttempt > 1 -> "Landing request ${result.landAttempt}"
+                    result.landCause == LandCause.TIMER -> "6 s timer"
+                    result.landCause == LandCause.BOTH -> "Cross and timer"
+                    else -> "Landing request 1"
+                }
+                "$source   ·   $action"
+            }
             live && setup && run!!.confirmed > 0 -> "Next run ${run.confirmed+1}   ·   Idle limit $count s"
             live && setup -> "Setup ends in $count s   ·   No takeoff sent"
             live -> "Run ${maxOf(1,result.round)}   ·   ${session!!.decoded} camera frames"

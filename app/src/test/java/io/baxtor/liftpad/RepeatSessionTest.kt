@@ -141,6 +141,112 @@ class RepeatSessionTest {
         }
     }
 
+    @Test fun twoBurstsRemainOneRequestWhetherConfirmedOrCutWithCircle() {
+        // Relative times from the two 0.6.1 reports. No assumed drone feedback.
+        for (confirmedByPilot in listOf(true,false)) {
+            val r=Rig(TriggerSession(Tuning()))
+            r.session.log.record(0,7070,7080,Wire.hello())
+            val launch=2200L
+            val cross=launch+if (confirmedByPilot) 19520L else 9600L
+            r.play(pad={t->when {
+                t<3000L -> r.first(t)
+                t in cross until cross+1160 -> Pad(crossAt=cross,crossHeld=true)
+                else -> Pad()
+            }},tick={out->
+                if (confirmedByPilot && (now==launch+23120 || now==launch+24000))
+                    assertTrue(session.respond(out))
+                if (!confirmedByPilot && now==launch+56200) cancelled=true
+            })
+            assertEquals(listOf(cross,cross+1040),r.times(2).chunked(25).map { it.first() })
+            val report=r.session.log.summary(0)
+            for (s in listOf("1 landing request","Land 25 + 25", "Mismatches  0"))
+                assertTrue(report,s in report)
+            if (confirmedByPilot) {
+                assertEquals(1,r.session.confirmed)
+                assertTrue(r.times(4).isEmpty())
+                assertTrue(report,"Land to check  3.64 s" in report)
+            } else {
+                r.stopOnlyFrom(launch+56240)
+                assertTrue(report,"Land to stop  46.64 s" in report)
+            }
+        }
+    }
+
+    @Test fun freshCrossAfterTwoBurstsCanRetryWithoutAcceptingOldChecksOrRestoringLift() {
+        val r=Rig(TriggerSession(Tuning()))
+        r.session.log.record(0,7070,7080,Wire.hello())
+        var firstCheck:TriggerOutput?=null
+        r.play(pad={t->when {
+            t<3000 -> r.first(t)
+            t in 11800L..13000L -> Pad(crossAt=11800,crossHeld=true)
+            t==15160L -> Pad(crossAt=15151) // Quick tap between sender samples.
+            t in 16200L..16400L -> Pad(r2=1f,triangleAt=16200)
+            t in 16800L..18560L -> Pad(crossAt=16800,crossHeld=true)
+            else -> Pad()
+        }},tick={out->when(now) {
+            15120L -> {
+                firstCheck=out
+                assertEquals(1,out.landAttempt)
+                assertTrue(session.respond(out)) // A concurrent tap must win over this reply.
+            }
+            15160L,16800L -> {
+                assertEquals(Phase.LAND,out.phase)
+                assertEquals(0L,out.elapsedMs)
+                assertFalse(session.respond(firstCheck!!))
+            }
+            16520L -> {
+                assertEquals(Phase.VERIFY,out.phase)
+                assertEquals(2,out.landAttempt)
+                assertFalse(session.respond(firstCheck!!))
+            }
+            19120L -> {
+                assertEquals(Phase.VERIFY,out.phase)
+                assertEquals(3,out.landAttempt)
+                assertTrue(session.respond(out))
+            }
+            19320L -> assertTrue(session.respond(out))
+        }})
+        assertEquals(listOf(11800L,12840L,15160L,16800L,17840L),r.times(2).chunked(25).map{it.first()})
+        assertEquals(125,r.times(2).size)
+        assertEquals(25,r.times(1).size)
+        assertTrue(r.frames.filter { it.first>=11800 }.all { (_,p)->(6..9).all { p[it]==128.toByte() } })
+        assertEquals(1,r.session.confirmed)
+        assertTrue(r.times(4).isEmpty())
+        val report=r.session.log.summary(0)
+        for (s in listOf("3 landing requests","Last retry +14.60 s","5 bursts","Land 125 total","Mismatches  0"))
+            assertTrue(report,s in report)
+    }
+
+    @Test fun pressDuringLandingCannotQueueOrRepeatEvenWhenHeldThroughTheCheck() {
+        val r=Rig(TriggerSession(Tuning()))
+        r.play(pad={t->when {
+            t<5120 -> r.first(t)
+            t<6480 -> Pad(crossAt=5120,crossHeld=true)
+            t<7000 -> Pad()
+            t<7400 -> Pad(crossAt=6760,crossHeld=true) // Stale edge.
+            t<8000 -> Pad()
+            else -> Pad(crossAt=8000,crossHeld=true)
+        }},tick={ if(now==16800L) cancelled=true })
+        assertEquals(listOf(4160L,8000L,9040L),r.times(2).chunked(25).map{ it.first() })
+        assertEquals(2,r.states[16800]!!.landAttempt)
+        r.stopOnlyFrom(16840L)
+    }
+
+    @Test fun emergencyAndFaultsOverrideRetriesAndTimedBackupNeverMoves() {
+        for (fault in 0..3) {
+            val mode=if (fault==0) CycleMode.TIMED else CycleMode.MANUAL
+            val r=Rig(TriggerSession(Tuning(),mode))
+            r.play(pad={t->if (t<8400L) r.first(t) else Pad(crossAt=8400,crossHeld=true)},
+                video={it>=200 && (fault!=1 || it<8640)},
+                ui={fault!=2 || it<8640},
+                tick={if (fault==3 && now==8600L) cancelled=true})
+            assertEquals(2,r.states[8400]!!.landAttempt)
+            assertEquals(Phase.LAND,r.states[8400]!!.phase)
+            r.stopOnlyFrom(if (fault==0) 9160L else 8640L)
+            assertEquals(0,r.session.confirmed)
+        }
+    }
+
     @Test fun fastCameraAndLateCameraBothGateTheFirstControlAndStickPrompt() {
         for (ready in listOf(200L,2440L,8000L)) {
             val r=Rig()

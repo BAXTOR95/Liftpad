@@ -39,12 +39,16 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
     @Volatile var reason = ""
         private set
 
+    // The same run may return to VERIFY after a new landing request. Each needs its own check.
+    private fun TriggerOutput.matches(other: TriggerOutput) =
+        phase == other.phase && round == other.round && landAttempt == other.landAttempt
+
     // VERIFY means "I see stationary motors". STANDBY means "end this confirmed idle session".
     // No UI reply is allowed to request takeoff or suppress an emergency.
     fun respond(shown: TriggerOutput): Boolean {
         val current = latest
         if (shown.phase != Phase.VERIFY && shown.phase != Phase.STANDBY) return false
-        if (shown.round <= 0 || current.phase != shown.phase || current.round != shown.round) return false
+        if (shown.round <= 0 || !shown.matches(current)) return false
         return reply.compareAndSet(null, shown)
     }
 
@@ -104,9 +108,7 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                     idleDeadline = now + IDLE_MS
                 }
                 val controls = input()
-                val response = reply.getAndSet(null)?.takeIf {
-                    it.phase == latest.phase && it.round == latest.round
-                }
+                val response = reply.getAndSet(null)?.takeIf { it.matches(latest) }
                 if (!active && confirmed > 0 && response?.phase == Phase.STANDBY) {
                     cleanExit = true
                     reason = "Session ended"
@@ -182,10 +184,10 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                 write(output.packet())
                 if (video && warmPackets < CENTER_PACKETS) warmPackets++
                 if (takeoff) takeoffSends++
-                if (output.command == MotorCommand.LAND && !landing) {
+                if (output.command == MotorCommand.LAND && output.landAttempt != latest.landAttempt) {
                     landing = true
                     elapsedFrom = now
-                    log.landCause = output.landCause
+                    log.noteLandingRequest(output.landAttempt,output.landCause)
                 }
                 latest = output.copy(round = round, elapsedMs = if (active) now-elapsedFrom else 0L)
                 sent++
