@@ -3,6 +3,8 @@ package io.baxtor.liftpad
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
+internal enum class PilotChoice { CHECK_OR_END, NEVER_SPUN, RAPID_BLINK, NO_RAPID_BLINK }
+
 /** One foreground Wi-Fi connection. Only a human can observe the light and the motors.
  * The sender owns all state transitions. UI responses are tied to the displayed cycle. */
 internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = CycleMode.MANUAL) {
@@ -18,7 +20,8 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
         // Only the timed test has a maximum run length. Fault checks apply in both modes.
         const val MAX_TIMED_CYCLE_MS = TriggerCycle.ACTIVE_LIMIT + TriggerCycle.BACKUP_MS + 500L
     }
-    private val reply = AtomicReference<TriggerOutput?>(null)
+    private data class Reply(val shown: TriggerOutput, val choice: PilotChoice)
+    private val reply = AtomicReference<Reply?>(null)
     private val pendingStop = AtomicReference<StopOrigin?>(null)
     val stopPending get() = pendingStop.get() != null
     private val started = AtomicBoolean(false)
@@ -56,13 +59,18 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
     private fun TriggerOutput.matches(other: TriggerOutput) =
         phase == other.phase && round == other.round && landAttempt == other.landAttempt && stopId == other.stopId
 
-    // VERIFY means "I see stationary motors". STANDBY means "end this confirmed idle session".
-    // No UI reply is allowed to request takeoff or suppress an emergency.
-    fun respond(shown: TriggerOutput): Boolean {
+    // The two motor observations require all four to be still. Neither requests motion.
+    // A blink report only applies after a separate emergency motor check.
+    fun respond(shown: TriggerOutput, choice: PilotChoice = PilotChoice.CHECK_OR_END): Boolean {
         val current = latest
-        if (stopPending || (shown.phase != Phase.VERIFY && shown.phase != Phase.CHECK_STOP && shown.phase != Phase.STANDBY)) return false
-        if (shown.round <= 0 || !shown.matches(current)) return false
-        return reply.compareAndSet(null, shown)
+        if (stopPending || shown.round <= 0 || !shown.matches(current)) return false
+        val allowed = when (choice) {
+            PilotChoice.CHECK_OR_END -> shown.phase in listOf(Phase.VERIFY,Phase.CHECK_STOP,Phase.CHECK_LINK,Phase.STANDBY)
+            PilotChoice.NEVER_SPUN -> shown.round > confirmed &&
+                (shown.phase == Phase.VERIFY || shown.phase == Phase.CHECK_STOP)
+            PilotChoice.RAPID_BLINK, PilotChoice.NO_RAPID_BLINK -> shown.phase == Phase.CHECK_LINK
+        }
+        return allowed && reply.compareAndSet(null, Reply(shown,choice))
     }
 
     fun run(
@@ -85,6 +93,7 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
         var stopId = 0
         var stopOrigin: StopOrigin? = null
         var stopRemaining = 0
+        var checkingLink = false
         var cycle = TriggerCycle(tuning,mode)
         val stick = StickCheck()
         try {
@@ -124,11 +133,12 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                     idleDeadline = now + IDLE_MS
                 }
                 val controls = input()
-                val response = reply.getAndSet(null)?.takeIf { it.matches(latest) }
+                val response = reply.getAndSet(null)?.takeIf { it.shown.matches(latest) }
                 val emergency = pendingStop.getAndSet(null)
                 if (emergency != null) {
                     // Never run the old cycle again, even if the pilot was already between runs.
                     stopOrigin = emergency
+                    checkingLink = false
                     stopRemaining = STOP_PACKETS
                     stopId++
                     idleDeadline = Long.MAX_VALUE
@@ -136,10 +146,22 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                     cycle = TriggerCycle(tuning,mode)
                     landing = false
                 }
-                if (stopOrigin == null && !active && confirmed > 0 && response?.phase == Phase.STANDBY) {
-                    cleanExit = true
-                    reason = "Session ended"
-                    break
+                if (stopOrigin == null && !active && confirmed > 0 && response != null) {
+                    when (response.choice) {
+                        PilotChoice.CHECK_OR_END, PilotChoice.RAPID_BLINK -> {
+                            cleanExit = true
+                            reason = if (response.choice == PilotChoice.RAPID_BLINK)
+                                "Rapid blinking reported after stop" else "Session ended"
+                            break
+                        }
+                        PilotChoice.NO_RAPID_BLINK -> if (checkingLink && controls.raw.centered()) {
+                            // A light observation cannot restore control. Require the entire
+                            // local stick and Triangle sequence again, with no extra time.
+                            checkingLink = false
+                            stick.reset()
+                        }
+                        PilotChoice.NEVER_SPUN -> Unit
+                    }
                 }
                 if (!video) {
                     stableAt = -1L
@@ -153,6 +175,7 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                     stopRemaining > 0 -> TriggerOutput(Phase.STOPPING,MotorCommand.STOP,
                         progress=(STOP_PACKETS-stopRemaining+1)/STOP_PACKETS.toFloat(),stopOrigin=stopOrigin)
                     stopOrigin != null -> TriggerOutput(Phase.CHECK_STOP,stopOrigin=stopOrigin)
+                    checkingLink -> TriggerOutput(Phase.CHECK_LINK)
                     !video -> TriggerOutput(Phase.WAITING, remainingMs = idleDeadline-now)
                     stable < CENTER_MS || warmPackets < CENTER_PACKETS -> TriggerOutput(Phase.NEUTRAL,
                         progress = minOf(stable/CENTER_MS.toFloat(), warmPackets/CENTER_PACKETS.toFloat()),
@@ -177,11 +200,21 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                 }
                 // Check the timer and fault paths BEFORE accepting the pilot's observation.
                 if ((output.phase == Phase.VERIFY || output.phase == Phase.CHECK_STOP) &&
-                    response?.phase == output.phase && response.stopId == stopId && !stopPending &&
+                    response?.shown?.phase == output.phase && response.shown.stopId == stopId && !stopPending &&
                     controls.raw.centered() && (!timed || output.remainingMs > clock()-now)) {
                     if (!routeOk()) { reason = "Wi-Fi changed"; break }
+                    if (active && response.choice == PilotChoice.NEVER_SPUN) {
+                        log.noSpin(now)
+                        active = false
+                        landing = false
+                        stopOrigin = null
+                        cleanExit = true
+                        reason = "No motor start observed"
+                        break
+                    }
                     if (active) confirmed++
-                    if (output.phase == Phase.CHECK_STOP) log.confirmEmergency(now)
+                    checkingLink = output.phase == Phase.CHECK_STOP
+                    if (checkingLink) log.confirmEmergency(now)
                     else log.confirmStationary(now)
                     stopOrigin = null
                     active = false
@@ -190,7 +223,7 @@ internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = 
                     idleDeadline = now + IDLE_MS
                     stick.reset()
                     cycle = TriggerCycle(tuning,mode)
-                    output = TriggerOutput(Phase.STANDBY)
+                    output = TriggerOutput(if (checkingLink) Phase.CHECK_LINK else Phase.STANDBY)
                 }
                 val takeoff = output.command == MotorCommand.TAKEOFF
                 if (!active && !takeoff && stopOrigin == null && output.phase !in listOf(Phase.NEUTRAL,Phase.WAITING))

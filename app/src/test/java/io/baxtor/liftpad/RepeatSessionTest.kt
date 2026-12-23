@@ -313,7 +313,7 @@ class RepeatSessionTest {
                         assertTrue(session.respond(out))
                     }
                     52000L -> {
-                        assertEquals(Phase.STANDBY,out.phase)
+                        assertEquals(Phase.CHECK_LINK,out.phase)
                         assertFalse(session.respond(before!!))
                         assertTrue(session.respond(out))
                     }
@@ -324,7 +324,7 @@ class RepeatSessionTest {
             assertEquals(150,r.times(2).size)
             assertEquals(if (accidental) List(24){49400L+it*40} else emptyList<Long>(),r.times(4))
             assertEquals("Session ended",r.session.reason)
-            assertEquals("3 runs confirmed by you",r.session.log.headline())
+            assertEquals(if (accidental) "Session included emergency stop" else "Session ended",r.session.log.headline())
             val report=r.session.log.summary(511)
             for (s in listOf("3 / 3","Cross +10.12 s","Land to check  4.96 s","Checked +13.32 s",
                 "Checked +12.84 s","Mismatches  0")) assertTrue(report,s in report)
@@ -358,6 +358,11 @@ class RepeatSessionTest {
                     assertTrue(session.respond(out))
                 }
                 5440L -> assertEquals(0,session.confirmed)
+                5720L -> {
+                    assertEquals(Phase.CHECK_LINK,out.phase)
+                    assertTrue(session.respond(out,PilotChoice.NO_RAPID_BLINK))
+                }
+                7000L -> assertTrue(session.respond(out,PilotChoice.NO_RAPID_BLINK))
                 11640L -> {
                     assertEquals(Phase.VERIFY,out.phase)
                     assertTrue(session.respond(out))
@@ -440,6 +445,129 @@ class RepeatSessionTest {
         assertEquals(0,r.session.confirmed)
     }
 
+    @Test fun manualLandingFailureWithLiveVideoAndRapidBlinkCannotLaunchAgain() {
+        // Reconstruct the reported offsets, not an actual wire capture. The middle retry
+        // times, trigger timing, spacing between runs and camera cadence are synthetic.
+        for (blink in listOf(true,false)) {
+            val r=Rig(TriggerSession(Tuning()))
+            val first=2200L
+            val second=18200L
+            val third=70200L
+            val cross=listOf(first+9080,second+10160,second+16000,second+22000,second+30000,second+38040)
+            r.session.log.record(0,7070,7080,Wire.hello())
+            r.play(pad={ t->
+                val press=cross.lastOrNull { t in it..it+1120L }
+                val launch=listOf(first,second,third).lastOrNull { t >= it-920L }
+                when {
+                    press!=null -> Pad(crossAt=press,crossHeld=true)
+                    launch==null -> Pad()
+                    t<launch-720L -> Pad(rightX=.75f)
+                    t in launch-600L..launch+240L -> Pad(triangleAt=launch-600L)
+                    t in second+1200L..second+4800L -> Pad(r2=.8f)
+                    else -> Pad()
+                }
+            },tick={out->when(now) {
+                first+13200L-40L -> assertTrue(session.respond(out))
+                second+44320L-40L -> assertTrue(session.requestStop(StopOrigin.CIRCLE))
+                second+48000L-40L -> {
+                    assertEquals(Phase.CHECK_STOP,out.phase)
+                    assertTrue(session.respond(out))
+                }
+                67200L -> {
+                    assertEquals(Phase.CHECK_LINK,out.phase)
+                    assertFalse(session.respond(out,PilotChoice.NEVER_SPUN))
+                    if (!blink) assertTrue(session.respond(out,PilotChoice.NO_RAPID_BLINK))
+                }
+                third+2000L -> if (blink) {
+                    assertEquals(Phase.CHECK_LINK,out.phase)
+                    assertTrue(session.respond(out,PilotChoice.RAPID_BLINK))
+                }
+                third+6600L-40L,third+8360L-40L -> assertTrue(session.requestStop(StopOrigin.BUTTON))
+                third+11080L-40L -> {
+                    assertEquals(Phase.CHECK_STOP,out.phase)
+                    assertTrue(session.respond(out,PilotChoice.NEVER_SPUN))
+                }
+            }},send={
+                r.session.log.decodedFrames=(r.now/120).toInt()
+                r.session.log.record(r.now,7060,7080,it)
+            })
+            assertEquals(300,r.times(2).size)
+            assertEquals(250,r.times(2).count { it>second })
+            assertEquals(2,r.session.confirmed)
+            assertEquals(0,r.session.terminalStopSends)
+            val report=r.session.log.summary(718)
+            for (v in listOf("5 landing requests","Last retry +38.04 s","Land 250 total","Lift 91",
+                "Last lift to Land  5.36 s","Emergency stop +44.32 s","new video frames",
+                "Stopped after Land  1","After emergency  1","Mismatches  0")) assertTrue(report,v in report)
+            if (blink) {
+                assertEquals(50,r.times(1).size)
+                assertEquals(24,r.times(4).size)
+                assertTrue(r.frames.filter { it.first>63440L }.all { it.second.contentEquals(Wire.frame(Channels())) })
+                assertEquals("Rapid blinking reported after stop",r.session.reason)
+                assertFalse("Run 3" in report)
+            } else {
+                // Alternate branch: even if the pilot sees no rapid blinking, a third
+                // attempt that never spins must not count as a third completed run.
+                assertEquals(75,r.times(1).size)
+                assertEquals(72,r.times(4).size)
+                assertEquals("No motor start observed",r.session.log.headline())
+                for (v in listOf("2 / 3","No spin reported","Stop 48","Since last stop  6.76 s",
+                    "Pilot stops  3","Stop checks  2")) assertTrue(report,v in report)
+            }
+        }
+    }
+
+    @Test fun noSpinObservationRequiresCurrentCenteredMotorCheckAndCannotCancelAStop() {
+        for (emergency in listOf(true,false)) {
+            val r=Rig(TriggerSession(Tuning()))
+            r.session.log.record(0,7070,7080,Wire.hello())
+            r.play(pad={if (it==5400L) Pad(l2=1f) else r.first(it)},tick={out->when (now) {
+                3640L -> assertFalse(session.respond(out,PilotChoice.NEVER_SPUN))
+                5360L -> assertTrue(session.respond(out,PilotChoice.NEVER_SPUN))
+                5600L -> {
+                    assertEquals(Phase.VERIFY,out.phase)
+                    assertTrue(session.respond(out,PilotChoice.NEVER_SPUN))
+                    if (emergency) assertTrue(session.requestStop(StopOrigin.CIRCLE))
+                }
+                6800L -> {
+                    assertEquals(Phase.CHECK_STOP,out.phase)
+                    assertTrue(session.respond(out))
+                }
+                7000L -> assertTrue(session.respond(out))
+            }})
+            assertEquals(if (emergency) 24 else 0,r.session.stopSends)
+            assertEquals(if (emergency) 1 else 0,r.session.confirmed)
+            assertEquals(!emergency,"No spin reported" in r.session.log.summary(90))
+        }
+    }
+
+    @Test fun linkCheckIgnoresStaleRepliesAndKeepsTheTimeoutAndFailurePaths() {
+        for (fault in 0..2) {
+            val r=Rig(TriggerSession(Tuning()))
+            var old:TriggerOutput?=null
+            r.play(pad=r::twice,video={it>=200L && (fault!=1 || it<8000L)},tick={out->when (now) {
+                3560L -> assertTrue(session.requestStop(StopOrigin.CIRCLE))
+                4800L -> assertTrue(session.respond(out))
+                5000L -> {
+                    old=out
+                    assertEquals(Phase.CHECK_LINK,out.phase)
+                    if (fault==2) {
+                        assertTrue(session.respond(out,PilotChoice.NO_RAPID_BLINK))
+                        assertTrue(session.requestStop(StopOrigin.CIRCLE))
+                    }
+                }
+                6200L -> if (fault==2) assertTrue(session.respond(out))
+                6880L -> {
+                    assertEquals(Phase.CHECK_LINK,out.phase)
+                    if (fault==2) assertFalse(session.respond(old!!,PilotChoice.NO_RAPID_BLINK))
+                }
+            }})
+            assertEquals(25,r.times(1).size)
+            assertEquals(if(fault==1) 24 else 0,r.session.terminalStopSends)
+            if (fault!=1) assertEquals("Idle session ended",r.session.reason)
+        }
+    }
+
     private fun Rig.loopback(body: ((ByteArray) -> Unit) -> Unit) {
         val r=this
         val local=InetAddress.getByName("127.0.0.1")
@@ -491,7 +619,7 @@ class RepeatSessionTest {
         for (s in listOf("2 / 2","Run 1","Cross +1.96 s","Run 2","6 s timer +6.00 s",
                 "Takeoff  50","Land  50","Stop  0","Mismatches  0"))
             assertTrue(report,s in report)
-        assertEquals("2 runs confirmed by you",r.session.log.headline())
+        assertEquals("Session ended",r.session.log.headline())
     }
 
     @Test fun noConfirmationOrLateConfirmationStopsEvenIfTriangleWasPressed() {

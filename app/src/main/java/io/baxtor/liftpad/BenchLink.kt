@@ -90,7 +90,12 @@ internal class BenchLink(
                     SystemClock.uptimeMillis() - last in 0L..300L
                 },
                 input = { sample.get() },
-                write = { sender.send(control, it) }
+                write = {
+                    // Capture only a counter on the sender thread. A camera frame is
+                    // independent of any response from the motor controller.
+                    triggers.log.decodedFrames = decoded
+                    sender.send(control, it)
+                }
             )
             return
         }

@@ -139,7 +139,8 @@ class TriggerReplayTest {
                 run.log.record(now,7060,7080,it)
             })
             val report=run.log.summary(348)
-            assertEquals(2,report.lines().count { it=="Takeoff 25    ·    Land 25 + 25    ·    Lift 0" })
+            val packets = "Takeoff 25    ·    Land 25 + 25    ·    Lift 0"
+            assertEquals(listOf(packets, "$packets    ·    Stop 24"),report.lines().filter { it.startsWith("Takeoff 25") })
             assertTrue(report,"Land to check  3.32 s" in report)
             assertTrue(report,"Run 2   ·   Unconfirmed   ·   Cross" in report)
             for (s in listOf("1 / 2","Cross +4.28 s","Checked +7.60 s","Land +3.24 s",

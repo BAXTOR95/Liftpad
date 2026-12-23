@@ -52,6 +52,9 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
     private lateinit var start: Button
     private lateinit var cut: Button
     private lateinit var stationary: Button
+    private lateinit var neverSpun: Button
+    private lateinit var rapid: Button
+    private lateinit var resume: Button
     private lateinit var finishLink: Button
     private lateinit var linkStatus: TextView
     private lateinit var monitor: ImageView
@@ -132,10 +135,24 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
                 link?.triggers?.respond(result)
         }
         state.addView(stationary,fill(50).apply { topMargin = dp(12) })
+        neverSpun = button("All stayed off    ·    End session",edge) {
+            if (neverSpun.isEnabled && sample.raw.centered() && circleDevices.isEmpty() &&
+                !cancelling && hasWindowFocus()) link?.triggers?.respond(result,PilotChoice.NEVER_SPUN)
+        }
+        state.addView(neverSpun,fill(50).apply { topMargin = dp(8) })
         finishLink = button("End session",mint) {
-            if (result.phase == Phase.STANDBY && !cancelling) link?.triggers?.respond(result)
+            if (result.phase in listOf(Phase.STANDBY,Phase.CHECK_LINK) && !cancelling) link?.triggers?.respond(result)
         }
         state.addView(finishLink,fill(50).apply { topMargin = dp(12) })
+        rapid = button("Rapid blinking    ·    End session",amber) {
+            if (!cancelling) link?.triggers?.respond(result,PilotChoice.RAPID_BLINK)
+        }
+        state.addView(rapid,fill(50).apply { topMargin = dp(8) })
+        resume = button("No rapid blinking    ·    Recheck stick",edge) {
+            if (resume.isEnabled && sample.raw.centered() && circleDevices.isEmpty() &&
+                !cancelling && hasWindowFocus()) link?.triggers?.respond(result,PilotChoice.NO_RAPID_BLINK)
+        }
+        state.addView(resume,fill(50).apply { topMargin = dp(8) })
         wifiSettings = button("Open Wi-Fi settings",mint) {
             if (link == null && wifiIssue != null) {
                 runCatching { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }.onFailure {
@@ -307,7 +324,8 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
                 summary = if (wifiIssue != null) {
                     "${wifiIssue?.message} Rejoin the drone Wi-Fi and stay connected without internet. Check the network before starting a new test."
                 } else if (run.requested) {
-                    "$ending. Keep clear and disconnect power. Liftpad can’t verify motor response."
+                    val reasonText = if (headline == ending) "" else "$ending. "
+                    "${reasonText}Keep clear and disconnect power. Packet counts show local sends only."
                 } else "$ending. Liftpad can’t read the light. Disconnect power before another test."
                 scroll.scrollTo(0,0)
                 render()
@@ -364,7 +382,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
                 }
                 val next = current.triggers!!.latest
                 if (result.phase != next.phase && next.phase in listOf(
-                    Phase.CHECK_STICK, Phase.START, Phase.ACTIVE, Phase.LAND, Phase.VERIFY, Phase.STANDBY, Phase.STOPPING, Phase.CHECK_STOP, Phase.STOP
+                    Phase.CHECK_STICK, Phase.START, Phase.ACTIVE, Phase.LAND, Phase.VERIFY, Phase.STANDBY, Phase.STOPPING, Phase.CHECK_STOP, Phase.CHECK_LINK, Phase.STOP
                 )) scroll.scrollTo(0,0)
                 result = next
             } else if (hasWindowFocus() && !pending && summary == null) {
@@ -426,7 +444,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
             }
             Phase.VERIFY -> if (live) "Check all four motors" to when {
                 !sample.raw.centered() -> "Release the controls. If any motor is spinning, press Circle now."
-                else -> "Still spinning? Press Circle now. Cross can retry landing. Confirm only when all four motors have stopped."
+                else -> "Still spinning or unsure? Press Circle now. Choose an observation only if all four motors are still."
             } else "Practice motor check" to "Release Cross and press it again to retry landing. Press Circle to reset practice."
             Phase.STANDBY -> "Between runs" to
                 "Tap End session to finish. For another run, move the right stick halfway and release. If blinking rapidly or unsure, end the session."
@@ -437,6 +455,8 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
                     "Release all controls. If motors keep turning, press Circle again and disconnect power when safe."
                 else -> "Confirm only if all four motors have stopped. If any still turn, press Circle again and disconnect power when safe."
             }
+            Phase.CHECK_LINK -> "Motor control unverified" to
+                "Check the drone lights. Live video cannot confirm control. If blinking rapidly or unsure, end the session. Stick and trigger inputs are locked."
             Phase.STOP, Phase.DONE -> if (live) (if (session?.triggers?.stopAttempted == true || cancelling && session?.triggers?.requested == true) "Emergency stop" else "Ending test") to "Keep clear. Check the motors and disconnect power."
                 else "Practice complete" to "Release the controls to practice again."
         }
@@ -444,6 +464,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         hint.text = if (end) summary else pair.second
         title.setTextColor(when {
             end -> light
+            live && phase == Phase.CHECK_LINK -> amber
             live && phase in listOf(Phase.STOP,Phase.STOPPING,Phase.CHECK_STOP) -> red
             phase == Phase.START -> blue
             phase == Phase.ACTIVE || phase == Phase.STANDBY -> mint
@@ -479,11 +500,22 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
             linkStatus.setTextColor(if (fresh) mint else amber)
         }
         val checking = phase == Phase.VERIFY || phase == Phase.CHECK_STOP
+        val observeRun = live && checking && result.round > run!!.confirmed
+        val linkCheck = live && phase == Phase.CHECK_LINK
+        val released = fresh && sample.raw.centered() && circleDevices.isEmpty()
+        stationary.text = if (observeRun) "Motors spun, now all four stopped" else "All four motors stopped"
         stationary.visibility = if (live && checking) View.VISIBLE else View.GONE
-        stationary.isEnabled = fresh && checking && sample.raw.centered() && circleDevices.isEmpty()
+        stationary.isEnabled = checking && released
+        neverSpun.visibility = if (observeRun) View.VISIBLE else View.GONE
+        neverSpun.isEnabled = observeRun && released
+        neverSpun.alpha = if (neverSpun.isEnabled) 1f else .44f
+        rapid.visibility = if (linkCheck) View.VISIBLE else View.GONE
+        resume.visibility = if (linkCheck) View.VISIBLE else View.GONE
+        resume.isEnabled = linkCheck && released
+        resume.alpha = if (resume.isEnabled) 1f else .44f
         wifiSettings.visibility = if (end && wifiIssue != null) View.VISIBLE else View.GONE
         stationary.alpha = if (stationary.isEnabled) 1f else .44f
-        finishLink.visibility = if (live && phase == Phase.STANDBY) View.VISIBLE else View.GONE
+        finishLink.visibility = if (linkCheck || live && phase == Phase.STANDBY) View.VISIBLE else View.GONE
         val delta = (if (tuning.swapVertical) result.channels.c else result.channels.b) - 128
         val vertical = when {
             delta > 0 -> "Up   $delta / 12"
@@ -496,6 +528,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
             live && phase == Phase.CAMERA -> "Camera timeout in $count s"
             live && phase == Phase.STOPPING -> "Movement locked   ·   Keep clear"
             live && phase == Phase.CHECK_STOP -> "${result.stopOrigin?.label}   ·   Movement locked"
+            live && phase == Phase.CHECK_LINK -> "Neutral only   ·   Session ends in $count s"
             live && phase == Phase.STANDBY -> "Run ${result.round} checked by you   ·   Idle limit $count s"
             phase == Phase.LAND || phase == Phase.VERIFY -> {
                 val source = if (live) "Run ${result.round}" else "Offline"
@@ -641,7 +674,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
     @Deprecated("Cancel motor test before exiting")
     override fun onBackPressed() {
         if (link == null) finish()
-        else if (result.phase == Phase.STANDBY && !cancelling) link?.triggers?.respond(result)
+        else if (result.phase in listOf(Phase.STANDBY,Phase.CHECK_LINK) && !cancelling) link?.triggers?.respond(result)
         else abort()
     }
 }

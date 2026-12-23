@@ -15,6 +15,15 @@ internal class MotorLog {
     private var observed = -1L
     private var cycles = 0
     private var confirmations = 0
+    private var landChecks = 0
+    private var neverSpun = false
+    var decodedFrames: Int? = null
+    private var stopFrames: Int? = null
+    private var lastStop = -1L
+    private var restart = ""
+    private var lastLift = -1L
+    private var neutralBeforeLand = ""
+    private var runStops = 0
     private val history = ArrayDeque<String>()
     private var landTime = -1L
     private var landRequests = 0
@@ -67,6 +76,12 @@ internal class MotorLog {
             data.contentEquals(reference[0]) -> if (launch < 0) centered++
             data.contentEquals(reference[1]) -> {
                 if (launch < 0 || observed >= 0) {
+                    restart = afterStop(at,decodedFrames)
+                    lastStop = -1L
+                    stopFrames = null
+                    runStops = 0
+                    lastLift = -1L
+                    neutralBeforeLand = ""
                     if (firstLaunch < 0) firstLaunch = at
                     if (observed >= 0) landCause = null
                     launch = at
@@ -84,16 +99,25 @@ internal class MotorLog {
                 take++
             }
             isLand -> {
-                if (landTime < 0) landTime = at
+                if (landTime < 0) {
+                    landTime = at
+                    if (lastLift >= 0L) neutralBeforeLand = "\nLast lift to Land  ${delay(lastLift,at)}"
+                }
                 landCounts[landCounts.lastIndex]++
                 land++
             }
-            data.contentEquals(reference[3]) -> { if (stopTime < 0) stopTime = at; stop++ }
+            data.contentEquals(reference[3]) -> {
+                if (stopTime < 0) stopTime = at
+                lastStop = at
+                stopFrames = decodedFrames
+                stop++
+                if (launch >= 0 && observed < 0) runStops++
+            }
             // After launch a partial trigger may change one height field by up to 12.
             data[10].toInt() != 0 || launch < 0 || data[6] != 128.toByte() || data[9] != 128.toByte() ||
                 (7..8).count { data[it] != 128.toByte() } > 1 ||
                 (7..8).any { (data[it].toInt() and 255) !in 116..140 } -> different++
-            else -> runLift++
+            else -> { runLift++; lastLift = at }
         }
     }
 
@@ -113,6 +137,14 @@ internal class MotorLog {
     // Timestamps describe local operations. This is a pilot report, never telemetry.
     private fun delay(a: Long, b: Long) = String.format(Locale.US,"%.2f s",(b-a)/1000.0)
 
+    private fun afterStop(at: Long, frames: Int?): String {
+        if (lastStop < 0 || at < lastStop) return ""
+        val before = stopFrames
+        val video = if (frames != null && before != null && frames >= before)
+            "   ·   ${frames-before} new video frames" else ""
+        return "\nSince last stop  ${delay(lastStop,at)}$video"
+    }
+
     private fun runPackets(): String {
         val counts = when {
             landCounts.isEmpty() -> "0"
@@ -124,13 +156,16 @@ internal class MotorLog {
             landRequests == 1 -> "\n1 landing request"
             else -> "\n$landRequests landing requests   ·   Last retry +${delay(launch,lastRetry)}"
         }
-        return "Takeoff $runTakeoffs    ·    Land $counts    ·    Lift $runLift$requests"
+        val stops = if (runStops > 0) "    ·    Stop $runStops" else ""
+        return "Takeoff $runTakeoffs    ·    Land $counts    ·    Lift $runLift$stops$requests" +
+            neutralBeforeLand + restart
     }
 
     fun confirmStationary(at: Long) {
         if (launch < 0 || landTime < 0 || observed >= 0) return
         observed = at
         confirmations++
+        landChecks++
         if (history.size == 3) history.removeFirst()
         val repeated = if (landCounts.size > 1) "   ·   ${landCounts.size} bursts" else ""
         history.addLast("Run $cycles   ·   ${landCause?.label ?: "Land"} +${delay(launch,landTime)}$repeated\n" +
@@ -152,9 +187,22 @@ internal class MotorLog {
         stopTime = -1L
     }
 
+    // This is a terminal pilot observation, never a completed spin or a landing.
+    fun noSpin(at: Long) {
+        if (launch < 0 || observed >= 0) return
+        neverSpun = true
+        observed = at
+        if (stopTime >= 0) checkedStops++
+        val stopInfo = if (stopTime >= 0) "\nEmergency stop +${delay(launch,stopTime)}" else ""
+        if (history.size == 3) history.removeFirst()
+        history.addLast("Run $cycles   ·   No spin reported$stopInfo\n" + runPackets())
+        stopTime = -1L
+    }
+
     fun headline(): String = when {
         launch < 0 -> "No takeoff sent"
-        observed >= 0 && stopTime < 0 -> if (confirmations == 1) "1 run confirmed by you" else "$confirmations runs confirmed by you"
+        neverSpun -> "No motor start observed"
+        observed >= 0 && stopTime < 0 -> if (pilotStops > 0) "Session included emergency stop" else "Session ended"
         observed >= 0 -> "Stop requested after check"
         stopTime < 0 -> "Stop send failed"
         landTime < 0 -> "Stop requested"
@@ -167,7 +215,8 @@ internal class MotorLog {
     fun summary(frames: Int): String {
         return buildString {
             if (cycles > 0) {
-                append("Motor checks by pilot  $confirmations / $cycles\n")
+                append("Spins seen by pilot  $confirmations / $cycles\n")
+                append("Stopped after Land  $landChecks    ·    After emergency  ${confirmations-landChecks}\n")
                 if (pilotStops > 0) {
                     append("Pilot stops  $pilotStops    ·    Between runs  $betweenStops\n")
                     append("Stop checks  $checkedStops    ·    Last via ${lastStopOrigin?.label}\n")
@@ -189,6 +238,7 @@ internal class MotorLog {
                 append("\n${runPackets()}\n\n")
             }
             if (cycles > 0) append("Session totals\n")
+            if (lastStop >= 0) append(afterStop(previous,decodedFrames).trimStart() + "\n")
             append("Camera frames  $frames    ·    Controls  $total")
             if (hello < 0) { append("\nNo startup packet sent."); return@buildString }
             if (first < 0) { append("\nNo controls sent."); return@buildString }

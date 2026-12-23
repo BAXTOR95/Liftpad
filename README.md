@@ -1,10 +1,10 @@
-# Liftpad Lab 0.6.3
+# Liftpad Lab 0.6.4
 
 Liftpad Lab is a native Android app for a DualSense controller and the WiFiUFO camera drone. Use it for offline practice and motor testing with **all four propellers removed**. Never fly with this build. No reliable motor, altitude or touchdown feedback is available.
 
-The supplied APK updates the existing Lab app, including 0.6.2, using the same application ID (`io.baxtor.liftpad.lab`) and signing certificate. A local Android Studio build will generally use a different key. The original Liftpad 0.1.0 is a separate app.
+The supplied APK updates the existing Lab app, including 0.6.3, using the same application ID (`io.baxtor.liftpad.lab`) and signing certificate. A local Android Studio build will generally use a different key. The original Liftpad 0.1.0 is a separate app.
 
-## Manual motor test in 0.6.3
+## Manual motor test in 0.6.4
 
 **Manual is the default.** Leave **Optional timed test** unchecked. With a healthy connection and the app in the foreground, elapsed time alone never requests landing or an emergency stop during a run. Stay with the drone and keep Circle within reach. The app cannot tell whether the motors are spinning.
 
@@ -37,7 +37,7 @@ The button positions follow the [Android DualSense Edge layout](https://android.
 
 A short Cross press sends one landing request. Hold until **Release Cross** for the optional second burst, about one second. Release early if the motors stop. The first request takes priority over the vertical triggers. A release, conflicting controls or a new press cancels the option for a second burst.
 
-**Cross now works at the motor check.** Release Cross and press it again to send a new landing request. The previous check closes as the request begins. Each request requires its own confirmation. Presses during transmission never queue another request. Holding Cross cannot loop, lift stays centered and Triangle stays disabled. A retry cannot extend the optional timed stop deadline.
+A fresh Cross press at the motor check can send another landing request. If the motors keep turning, press Circle immediately. Do not wait for repeated landing requests. The previous check closes as the request begins. Each request requires its own confirmation. Presses during transmission never queue another request. Holding Cross cannot loop, lift stays centered and Triangle stays disabled. A retry cannot extend the optional timed stop deadline.
 
 The original RCFPVPro recording contains two groups of 25 landing packets separated by one centered packet. In two 0.6.1 tests the app logged two full bursts each time. The pilot confirmed one stop and used Circle on the other. Local sends do not prove delivery. Landing remains unreliable. Press Circle immediately if motors keep turning or if anything looks wrong. Never wait for a timer to intervene.
 
@@ -58,7 +58,7 @@ One pilot reported that the motors started while the light blinked slowly. A sol
 | Ready for Triangle | Requires a fresh hold after the stick check. Sends up to 25 takeoff packets within one second. | Hold Triangle for 0.6 seconds and release to request takeoff. |
 | Vertical input | Displays or sends limited vertical input after takeoff and release. | Squeeze R2 to go up or L2 to go down. Release both to center. |
 | Landing | In manual mode, waits for Cross and then displays elapsed time since the request. | Press Cross to request landing. Circle requests an emergency stop. |
-| Check all four motors | Sends neutral while awaiting your observation. Manual mode has no confirmation deadline. | If any motor is turning or you are unsure, press Circle immediately. Only if all four have stopped, release the controls and tap **All four motors stopped**. |
+| Check all four motors | Sends neutral while awaiting your observation. Manual mode has no confirmation deadline. | If any motor is turning or you are unsure, press Circle immediately. Only if all four are stationary, release the controls and report whether you saw them spin. **All stayed off** ends the session. |
 | Between runs | Keeps the connection open and sends neutral for up to 30 seconds before idle timeout | Tap **End session** to finish. To repeat, move the right stick halfway, center it and wait for the next Triangle prompt. |
 
 ### Finish normally or stop the motors
@@ -68,12 +68,14 @@ To finish after a confirmed landing, tap the green **End session** button in **B
 After a takeoff request, press **Circle** or tap the red button for an emergency. Liftpad attempts 24 stop packets. No command guarantees a physical stop. In a healthy manual test, Liftpad keeps the same camera and control sockets open. It then sends only neutral controls while waiting for a new check. This also applies to an emergency stop between runs.
 
 1. Release the controls. Stay clear. If a motor keeps spinning or you are unsure, press Circle again and disconnect power when safe. Do not confirm.
-2. Only when you can see that all four motors have stopped, tap **All four motors stopped**. An earlier confirmation cannot clear this check. A stop between runs does not add another run.
-3. At **Between runs**, tap **End session** to finish. To repeat a bench test, complete a new right stick check and a fresh Triangle hold at the prompt. Liftpad never resumes motion automatically.
+2. Only when you can see that all four motors are stationary, choose **Motors spun, now all four stopped** or **All stayed off**. The second choice records a failed start and ends the session. If the emergency occurred between runs, use **All four motors stopped**. This adds no extra run.
+3. After an emergency motor check, **Motor control unverified** blocks motion even if the camera is live. Liftpad cannot see the lights. Choose **Rapid blinking** if the light is flashing fast, or **End session** if unsure. Both end the test. No control response can be inferred from Wi-Fi, video or a particular light pattern.
+4. Only a separate **No rapid blinking** choice returns to the local stick check. It cannot send a takeoff request. The same 30 second idle limit still applies. A new right stick check and a new Triangle hold would be needed for another request. There is no automatic recovery or reset command.
 
 A timed test ends on emergency stop. A detected interruption after takeoff in either mode still triggers the emergency sequence and closes the session. Keeping sockets open cannot guarantee that the drone will accept another command.
 
 ![Simulated manual stop check](docs/stop-check.png)
+![Simulated light check after emergency stop](docs/link-check.png)
 
 ![Simulated motor check](docs/motor-check.png)
 ![Simulated standby prompt](docs/between-runs.png)
@@ -90,8 +92,11 @@ The app counts decoded camera frames and successful local sends. It keeps no vid
 
 | Reading | Interpretation |
 | --- | --- |
-| Motor checks by pilot | Number of confirmations and runs. The last three checks show the cause of landing and times from the corresponding takeoff request. |
-| Run | Cross or a pilot emergency stop in manual mode. In timed mode, Cross, the 6 s timer or both on the same control tick. The times with a plus sign are relative to that run's first takeoff send. |
+| Spins seen by pilot | Attempts marked as having spun and then stopped, divided by takeoff requests. An unconfirmed attempt or a report that the motors stayed off never adds to the numerator. |
+| Stopped after Land, After emergency | Counts the last action before the pilot reported a spin and stop. The app cannot measure which command caused it. |
+| Last lift to Land | Elapsed time between the last nonzero lift packet and the first landing packet, if lift was used. |
+| Since last stop | Time and decoded camera frames from the last emergency packet to the next takeoff request, or to the last control send for a final stop. These counts do not confirm motor control. |
+| Run | One takeoff attempt. Cross or a pilot emergency stop in manual mode. In timed mode, Cross, the 6 s timer or both on the same control tick. The times with a plus sign are relative to that run's first takeoff send. |
 | Land to check | Time from the first land send to the pilot's confirmation. This includes reaction time. |
 | Takeoff, Land, Lift within a run | Local packet counts. Land 25 + 25 means two groups with 25 sends each. Lift counts ordinary packets with a nonzero vertical input, including partial trigger movements. |
 | Landing requests, Last retry | Each accepted press or timed landing counts once. Last retry shows the latest retry time relative to takeoff. |
@@ -127,7 +132,9 @@ An interruption after takeoff ends the session. The sender attempts an emergency
 
 The original app’s three recorded delays from camera startup to first control were about 3.71, 2.45 and 7.06 seconds. Version 0.4.3 used a fixed 7.06 seconds plus at least five seconds of neutral traffic. The new setup uses actual frame availability. The stick check measures pilot input only.
 
-One RCFPVPro capture shows an uninterrupted stream after an emergency command and a new takeoff request about 3.48 seconds after the last stop packet. In another recording, ordinary landing and takeoff bursts were separated by neutral controls. Neither recording establishes that a particular command was accepted. Earlier Liftpad sessions could fail on a second attempt. The cause of rapid blinking remains unknown. In a 0.6.2 bench test the pilot confirmed three consecutive Cross landings before pressing the emergency button. The next attempt failed before sending the startup packet. That result cannot tell us how the firmware handles a new request after an emergency stop. Version 0.6.3 keeps a healthy manual link open to isolate this behavior.
+One RCFPVPro capture shows an uninterrupted stream after an emergency command and a new takeoff request about 3.48 seconds after the last stop packet. In another recording, ordinary landing and takeoff bursts were separated by neutral controls. Neither recording establishes that a particular command was accepted. Earlier Liftpad sessions could fail on a second attempt. The cause of rapid blinking remains unknown. In a 0.6.2 bench test the pilot confirmed three consecutive Cross landings before pressing the emergency button. The next attempt failed before sending the startup packet. That result cannot tell us how the firmware handles a new request after an emergency stop. Version 0.6.3 kept a healthy manual link open to isolate this behavior.
+
+In a later bench test, five Cross requests produced 250 local landing sends during a single run. The pilot reported the motors continued spinning. After Circle, the camera was still live, the light blinked rapidly and the next takeoff request produced no visible motor response. The earlier summary counted stationary motor checks even when the motors never started. Version 0.6.4 separates these observations and pauses after emergency checks. The landing and emergency commands are unchanged. The cause of the missed landing and the loss of motor response remains unresolved. No flight testing is appropriate.
 
 ### Evidence for the command mapping
 
@@ -206,7 +213,7 @@ Open this directory in Android Studio with JDK 17, Android SDK Platform 35 and B
 
 On Windows, run `gradlew.bat :app:assembleDebug :app:testDebugUnitTest`. On macOS or Linux, run `./gradlew :app:assembleDebug :app:testDebugUnitTest`. The APK appears in `app/build/outputs/apk/debug/`. Gradle 8.11.1, AGP 8.9.2, Kotlin 2.1.10, minSdk 26, targetSdk 35. Sony lists Android 12 or newer for DualSense support.
 
-`RepeatSessionTest.kt` exercises Cross retries, stale confirmations, interrupted retries, a late Cross press in both modes, a simulated minute before landing, delayed pilot confirmation, two runs on a single loopback connection, new input requirements, missed timed confirmations, loss of video, interruptions, send failures and the emergency path. `TriggerReplayTest.kt` replays synthetic inputs based on previous reports, including explicit cancellations at the earlier stop times. The manual stop tests also replay three consecutive landings, compare a clean exit with a stop between runs, check repeated stops and verify a new deliberate launch on the same loopback sockets. These tests cannot simulate the drone’s firmware or the physical motors.
+`RepeatSessionTest.kt` exercises Cross retries, stale confirmations, interrupted retries, a late Cross press in both modes, a simulated minute before landing, delayed pilot confirmation, two runs on a single loopback connection, new input requirements, missed timed confirmations, loss of video, interruptions, send failures and the emergency path. `TriggerReplayTest.kt` replays synthetic inputs based on previous reports, including explicit cancellations at the earlier stop times. The manual stop tests also replay three consecutive landings, compare a clean exit with a stop between runs, check repeated stops and verify a new deliberate launch on the same loopback sockets. They also model five landing requests followed by emergency stop, a rapid blink report with video still live, a failed start, stale choices and interruption during the light check. These tests cannot simulate the drone’s firmware or the physical motors.
 
 Tests use loopback UDP for the camera request and response and the motor sequence (127.0.0.1 on ports 7060, 7070 and 7080), simulated Android views for the document picker, and synthetic image fragments. They also cover the packet format, malformed frames, independent controls, dead zones, proportional trigger mixing, bounded output, timeout and release behavior, camera fragment handling and Android UI behavior. The optional capture tests read the original PCAPdroid files from an absolute directory specified by the environment variable `LIFTPAD_CAPTURES`. These tests skip if the variable is unset. The labeled test uses PCAPdroid_22_Dec_20_07_51.pcap. Raw captures stay out of the project. To save Robolectric renders set `LIFTPAD_SCREENSHOTS` to an existing directory before running tests with `--rerun-tasks`.
 

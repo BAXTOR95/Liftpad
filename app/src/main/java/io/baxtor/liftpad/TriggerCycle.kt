@@ -8,7 +8,7 @@ internal enum class MotorCommand(val code: Int) {
 
 internal enum class CycleMode { MANUAL, TIMED, PRACTICE }
 
-internal enum class Phase { WAITING, CAMERA, NEUTRAL, CHECK_STICK, RECENTER, CENTER, READY, HOLD_TRIANGLE, START, ACTIVE, LAND, VERIFY, STANDBY, STOPPING, CHECK_STOP, STOP, DONE }
+internal enum class Phase { WAITING, CAMERA, NEUTRAL, CHECK_STICK, RECENTER, CENTER, READY, HOLD_TRIANGLE, START, ACTIVE, LAND, VERIFY, STANDBY, STOPPING, CHECK_STOP, CHECK_LINK, STOP, DONE }
 
 internal enum class StopOrigin(val label: String) { CIRCLE("Circle"), BUTTON("Stop button") }
 
