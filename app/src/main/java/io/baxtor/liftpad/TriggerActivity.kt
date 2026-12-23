@@ -86,7 +86,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        practice = TriggerCycle(tuning, practiceOnly = true)
+        practice = TriggerCycle(tuning,CycleMode.PRACTICE)
         val existing = intent.getIntExtra("device",-1)
         if (existing >= 0 && inputs.getInputDevice(existing) != null) id = existing
         val root = stack().apply { setBackgroundColor(bg) }
@@ -173,7 +173,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         guide("R2 / L2",blue,"Squeeze R2 to climb or L2 to descend. Release to center.")
         guide("Cross (X)",light,"Tap to request landing. Hold through the first request for one more.")
         guide("Circle",red,"Emergency stop. Ends a live test or resets practice.")
-        instructions.addView(label("Practice is offline and untimed. The motor test requests landing at 6 s and centers movement after 0.4 s without new axis input.",13,muted),fill())
+        instructions.addView(label("Practice is offline. Motor tests default to manual landing and stop. Vertical input centers after 0.4 s without new axis input.",13,muted),fill())
         body.addView(instructions,fill())
         monitor = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -190,7 +190,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         again = button("Practice offline",mint) {
             if (link == null && summary != null) {
                 summary = null
-                practice = TriggerCycle(tuning, practiceOnly = true)
+                practice = TriggerCycle(tuning,CycleMode.PRACTICE)
                 sawCenter = false
                 result = TriggerOutput(Phase.WAITING)
                 scroll.scrollTo(0,0)
@@ -222,7 +222,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
     private fun confirmTest() {
         if (!canStart() || !hasWindowFocus()) return
         val choose = stack().apply { setPadding(dp(22),dp(12),dp(22),dp(8)) }
-        choose.addView(label("Triangle requests takeoff and can start the motors. Cross requests landing. Confirm only if all four have stopped. Otherwise press Circle immediately. Stop requests may fail.",15,amber),fill())
+        choose.addView(label("Triangle can start the motors. In manual mode there is no landing or stop timer. Press Cross to land. If motors keep spinning, press Circle immediately. Stop requests may fail.",15,amber),fill())
         choose.gap()
         choose.addView(label("Close RCFPVPro and PCAPdroid. Keep the remote off. Use a level bench and stay clear of the motors. If the light keeps flashing, cancel with Circle.",14),fill())
         fun check(s: String) = CheckBox(this).apply {
@@ -232,43 +232,49 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         choose.gap()
         val props = check("I removed all four propellers with the battery disconnected.")
         val clear = check("I am on the drone’s Wi-Fi and can safely disconnect power.")
+        choose.gap()
+        val timed = check("Optional timed test. Land at 6 s or on Cross. Stop 5 s after landing is requested unless I confirm.")
         val selectedId = id
         val dialog = AlertDialog.Builder(this).setTitle("Enable a real motor test?")
             .setView(ScrollView(this).apply { addView(choose) })
             .setNegativeButton("Cancel",null)
-            .setPositiveButton("Enable test") { _,_ ->
+            .setPositiveButton("Enable manual test") { _,_ ->
                 if (props.isChecked && clear.isChecked && canStart() && selectedId == id) {
+                    val mode = if (timed.isChecked) CycleMode.TIMED else CycleMode.MANUAL
                     pending = true
                     handler.postDelayed({
                         if (!pending) return@postDelayed
                         pending = false
-                        if (hasWindowFocus() && canStart() && selectedId == id) begin()
+                        if (hasWindowFocus() && canStart() && selectedId == id) begin(mode)
                     },200)
                 }
             }.show()
         val yes = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
         yes.isEnabled = false
+        timed.setOnCheckedChangeListener { _,checked ->
+            yes.text = if (checked) "Enable timed test" else "Enable manual test"
+        }
         for (c in listOf(props,clear)) c.setOnCheckedChangeListener { _,_ ->
             yes.isEnabled = props.isChecked && clear.isChecked && canStart()
         }
     }
 
-    private fun begin() {
+    private fun begin(mode: CycleMode) {
         summary = null
         report = ""
         cancelling = false
         cancelSource = null
-        val run = TriggerSession(tuning)
+        val run = TriggerSession(tuning,mode)
         val current = BenchLink(this,tuning,false,run) { target, reason ->
             handler.post {
                 if (link !== target || isDestroyed) return@post
                 link = null
                 cancelling = false
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                practice = TriggerCycle(tuning, practiceOnly = true)
+                practice = TriggerCycle(tuning,CycleMode.PRACTICE)
                 sawCenter = false
                 result = TriggerOutput(Phase.WAITING)
-                report = run.log.summary(target.decoded)
+                report = (if (mode == CycleMode.TIMED) "Timed test" else "Manual test") + "   ·   " + run.log.summary(target.decoded)
                 headline = when {
                     run.stopAttempted && run.stopSends == 0 -> "Stop send failed"
                     run.requested && run.takeoffSends == 0 -> "Takeoff send uncertain"
@@ -310,7 +316,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         id = -1
         sample = Sample()
         sawCenter = false
-        practice = TriggerCycle(tuning, practiceOnly = true)
+        practice = TriggerCycle(tuning,CycleMode.PRACTICE)
         if (link == null) result = TriggerOutput(Phase.WAITING)
     }
 
@@ -330,7 +336,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
                 )) scroll.scrollTo(0,0)
                 result = next
             } else if (hasWindowFocus() && !pending && summary == null) {
-                if (practice.phase == Phase.STOP && sample.raw.centered()) practice = TriggerCycle(tuning, practiceOnly = true)
+                if (practice.phase == Phase.STOP && sample.raw.centered()) practice = TriggerCycle(tuning,CycleMode.PRACTICE)
                 result = practice.next(now,sample,physical() != null && sawCenter)
             }
             render()
@@ -343,7 +349,14 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         val live = session != null
         val end = !live && summary != null
         val color = if (live || end) amber else mint
-        badge.text = if (live) "MOTOR TEST" else if (end) "ENDED" else "PRACTICE"
+        val run = session?.triggers
+        val timed = run?.mode == CycleMode.TIMED
+        badge.text = when {
+            end -> "ENDED"
+            !live -> "PRACTICE"
+            timed -> "TIMED TEST"
+            else -> "MANUAL TEST"
+        }
         badge.background = box(if (live || end) 0xff42301e.toInt() else 0xff183a38.toInt())
         badge.setTextColor(color)
         val phase = if (cancelling) Phase.STOP else result.phase
@@ -393,15 +406,21 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
             phase == Phase.ACTIVE || phase == Phase.STANDBY -> mint
             else -> light
         })
-        val timed = live && phase in listOf(Phase.START,Phase.ACTIVE,Phase.LAND,Phase.VERIFY)
-        deadline.visibility = if (timed) View.VISIBLE else View.GONE
-        if (timed) {
-            val tenths = (result.remainingMs+99)/100
-            val timer = if (phase == Phase.VERIFY || phase == Phase.LAND) "Backup stop in " else "Landing timer   "
-            deadline.text = "$timer${tenths/10}.${tenths%10} s"
+        val showClock = live && phase in listOf(Phase.START,Phase.ACTIVE,Phase.LAND,Phase.VERIFY)
+        deadline.visibility = if (showClock) View.VISIBLE else View.GONE
+        if (showClock) {
+            val landing = phase == Phase.VERIFY || phase == Phase.LAND
+            val tenths = if (timed) (result.remainingMs+99)/100 else result.elapsedMs/100
+            val label = when {
+                timed && landing -> "Backup stop in "
+                timed -> "Landing timer   "
+                landing -> "Since Cross   "
+                else -> "Since takeoff   "
+            }
+            deadline.setTextColor(if (timed) amber else blue)
+            deadline.text = "$label${tenths/10}.${tenths%10} s"
         }
         val setup = phase in listOf(Phase.CHECK_STICK,Phase.RECENTER,Phase.CENTER,Phase.READY,Phase.HOLD_TRIANGLE)
-        val run = session?.triggers
         val pic = session?.picture?.get()
         val age = if (pic == null) -1L else SystemClock.elapsedRealtime() - pic.whenMs
         val fresh = !cancelling && age in 0L..599L && (session?.decoded ?: 0) >= 2
@@ -499,7 +518,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
                 else if (hasWindowFocus() && summary == null && event.repeatCount == 0) {
                     pending = false
                     circleUntil = SystemClock.uptimeMillis() + 450L
-                    practice = TriggerCycle(tuning,practiceOnly=true)
+                    practice = TriggerCycle(tuning,CycleMode.PRACTICE)
                     result = TriggerOutput(Phase.WAITING)
                     sample = sample.copy(raw=sample.raw.copy(triangleAt=-1L,crossAt=-1L,crossHeld=false))
                     render()
@@ -543,7 +562,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         if (!hasFocus && link != null) abort()
         else if (!hasFocus && summary == null && practice.phase != Phase.READY) {
             sample = sample.copy(raw=sample.raw.copy(triangleAt=-1L,crossAt=-1L,crossHeld=false))
-            practice = TriggerCycle(tuning,practiceOnly=true)
+            practice = TriggerCycle(tuning,CycleMode.PRACTICE)
             result = TriggerOutput(Phase.WAITING)
         }
     }

@@ -142,10 +142,22 @@ class TriggerUiTest {
         val boxes=nodes(alert.window!!.decorView).filterIsInstance<CheckBox>()
         val yes=alert.getButton(AlertDialog.BUTTON_POSITIVE)
         assertFalse(yes.isEnabled)
+        assertEquals(3,boxes.size)
+        val timed=boxes.single { it.text.startsWith("Optional timed test") }
+        assertFalse(timed.isChecked)
+        assertEquals("Enable manual test",yes.text.toString())
+        timed.performClick()
+        assertEquals("Enable timed test",yes.text.toString())
         boxes.first().performClick()
         assertFalse(yes.isEnabled)
-        boxes.last().performClick()
+        boxes[1].performClick()
         assertTrue(yes.isEnabled)
+        timed.performClick()
+        assertTrue(yes.isEnabled)
+        assertFalse(timed.isChecked)
+        assertEquals("Enable manual test",yes.text.toString())
+        waitMs(350)
+        boxes.forEach { it.jumpDrawablesToCurrentState() }
         shot(alert.window!!.decorView,name+"-confirm")
         alert.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
         waitMs(300)
@@ -192,7 +204,7 @@ class TriggerUiTest {
         fun field(k:String,v:String) {
             a.javaClass.getDeclaredField(k).apply { isAccessible=true; set(a,v) }
         }
-        field("report",log.summary(214))
+        field("report","Timed test   ·   " + log.summary(214))
         field("headline",log.headline())
         field("summary","Session ended. Keep clear and disconnect power. Liftpad can’t verify motor response.")
         loop.idleFor(200,TimeUnit.MILLISECONDS)
@@ -266,13 +278,19 @@ class TriggerUiTest {
     }
 
     @Test @Config(qualifiers="w412dp-h892dp-port-mdpi")
-    fun preflightAndLandingPromptsUseDifferentClocks() {
+    fun timedCountdown() = verifyClocks(CycleMode.TIMED)
+
+    @Test @Config(qualifiers="w412dp-h892dp-port-mdpi")
+    fun manualElapsedTime() = verifyClocks(CycleMode.MANUAL)
+
+    private fun verifyClocks(mode: CycleMode) {
+        val timed=mode==CycleMode.TIMED
         val life=Robolectric.buildActivity(TriggerActivity::class.java).setup()
         life.windowFocusChanged(true)
         val a=life.get()
         val root=a.window.decorView
         val loop=shadowOf(Looper.getMainLooper())
-        val run=TriggerSession(Tuning())
+        val run=TriggerSession(Tuning(),mode)
         // Never call start(). Present frozen session snapshots without opening a socket.
         val inert=BenchLink(a,Tuning(),false,run) {_,_-> fail("Unexpected network session") }
         fun set(target:Any,k:String,v:Any) {
@@ -300,51 +318,57 @@ class TriggerUiTest {
             loop.idleFor(100,TimeUnit.MILLISECONDS)
             return nodes(root).filterIsInstance<TextView>().filter { it.isShown }.map { it.text.toString() }
         }
+        fun checkClock(lines:List<String>, countdown:String, elapsed:String) {
+            assertTrue(lines.toString(),(if (timed) countdown else elapsed) in lines)
+            assertFalse(lines.any { if (timed) it.startsWith("Since ") else
+                it.startsWith("Landing timer") || it.startsWith("Backup stop") })
+        }
         val wait=show(TriggerOutput(Phase.CHECK_STICK,remainingMs=18500))
+        assertTrue((if (timed) "TIMED TEST" else "MANUAL TEST") in wait)
         assertTrue(wait.contains("Wait for a steady light"))
         assertTrue(wait.any { it.contains("Setup ends in 19 s") })
         assertFalse(wait.any { it.contains("Landing timer") })
-        shot(root,"light-prompt")
+        if (!timed) shot(root,"light-prompt")
         set(run,"sent",273)
         set(run,"requested",true)
-        val start=show(TriggerOutput(Phase.START,remainingMs=5960))
+        val start=show(TriggerOutput(Phase.START,remainingMs=5960,elapsedMs=40))
         assertTrue(start.contains("Takeoff requested"))
-        assertTrue(start.contains("Landing timer   6.0 s"))
-        val active=show(TriggerOutput(Phase.ACTIVE,remainingMs=4780,round=1))
+        checkClock(start,"Landing timer   6.0 s","Since takeoff   0.0 s")
+        val active=show(TriggerOutput(Phase.ACTIVE,remainingMs=4780,elapsedMs=12800,round=1))
         assertTrue(active.contains("R2 up  ·  L2 down"))
-        assertTrue(active.contains("Landing timer   4.8 s"))
+        checkClock(active,"Landing timer   4.8 s","Since takeoff   12.8 s")
         assertTrue(active.any { it.contains("Stop motors") })
-        shot(root,"landing-prompt")
+        if (!timed) shot(root,"landing-prompt")
         val land=show(TriggerOutput(Phase.LAND,landCause=LandCause.CROSS))
         assertFalse(land.any { it.contains("Landing timer") })
         assertTrue(land.any { it.startsWith("Cross") })
         assertFalse("All four motors stopped" in land)
         set(a,"sample",Sample(Pad(crossAt=SystemClock.uptimeMillis(),crossHeld=true),SystemClock.uptimeMillis()))
         set(run,"sent",304)
-        val hold=show(TriggerOutput(Phase.LAND,MotorCommand.LAND,progress=.50f,remainingMs=4500,
+        val hold=show(TriggerOutput(Phase.LAND,MotorCommand.LAND,progress=.50f,remainingMs=4500,elapsedMs=500,
             landCause=LandCause.CROSS,landStep=LandStep.HOLD_FOR_SECOND))
         assertTrue(hold.any { it.startsWith("Keep Cross held") })
-        assertTrue("Backup stop in 4.5 s" in hold)
+        checkClock(hold,"Backup stop in 4.5 s","Since Cross   0.5 s")
         assertFalse("All four motors stopped" in hold)
-        shot(root,"hold-land")
+        if (!timed) shot(root,"hold-land")
         set(run,"sent",321)
-        val second=show(TriggerOutput(Phase.LAND,MotorCommand.LAND,progress=.12f,remainingMs=3840,
+        val second=show(TriggerOutput(Phase.LAND,MotorCommand.LAND,progress=.12f,remainingMs=3840,elapsedMs=1160,
             landCause=LandCause.CROSS,landStep=LandStep.SECOND))
         assertTrue("Release Cross" in second)
-        assertTrue("Backup stop in 3.9 s" in second)
+        checkClock(second,"Backup stop in 3.9 s","Since Cross   1.1 s")
         assertTrue(second.any { it.contains("Circle now") })
         assertFalse("All four motors stopped" in second)
-        shot(root,"release-land")
+        if (!timed) shot(root,"release-land")
         set(a,"sample",Sample())
         set(run,"sent",356)
-        val verifying=show(TriggerOutput(Phase.VERIFY,remainingMs=3200,landCause=LandCause.CROSS,round=1))
+        val verifying=show(TriggerOutput(Phase.VERIFY,remainingMs=3200,elapsedMs=6800,landCause=LandCause.CROSS,round=1))
         assertTrue(verifying.any { it.startsWith("Video live") })
-        assertTrue("Backup stop in 3.2 s" in verifying)
+        checkClock(verifying,"Backup stop in 3.2 s","Since Cross   6.8 s")
         fun button(s:String)=nodes(root).filterIsInstance<Button>().single { it.text==s }
         val stationary=button("All four motors stopped")
         assertTrue(stationary.isEnabled && stationary.isShown)
         assertFalse(button("End session").isShown)
-        shot(root,"motor-check")
+        if (!timed) shot(root,"motor-check")
         set(a,"sample", Sample(Pad(r2=1f),SystemClock.uptimeMillis()))
         loop.idleFor(100,TimeUnit.MILLISECONDS)
         assertFalse(stationary.isEnabled)
@@ -357,7 +381,7 @@ class TriggerUiTest {
         assertTrue("Between runs" in idle)
         assertFalse(stationary.isShown)
         assertTrue(button("End session").isShown)
-        shot(root,"between-runs")
+        if (!timed) shot(root,"between-runs")
         set(run,"requested",false)
         life.pause().stop().destroy()
     }

@@ -8,9 +8,8 @@ import java.net.InetAddress
 
 /** Deterministic local time. The only network I/O in this test is loopback. */
 class RepeatSessionTest {
-    private class Rig {
+    private class Rig(val session:TriggerSession = TriggerSession(Tuning(),CycleMode.TIMED)) {
         var now = 0L
-        val session = TriggerSession(Tuning())
         var cancelled = false
         val frames = mutableListOf<Pair<Long,ByteArray>>()
         val states = mutableMapOf<Long,TriggerOutput>()
@@ -24,6 +23,7 @@ class RepeatSessionTest {
             send:(ByteArray)->Unit = {session.log.record(now,7060,7080,it)}
         ) {
             session.run({now},{
+                check(now < 120_000L) { "Simulated session failed to end" }
                 states[now]=session.latest
                 tick(session.latest)
                 now+=it
@@ -50,6 +50,94 @@ class RepeatSessionTest {
             assertTrue(frames.takeLast(24).all { it.second[10].toInt()==4 })
             assertTrue(session.stopAttempted)
             assertEquals(Phase.DONE,session.latest.phase)
+        }
+    }
+
+    @Test fun crossJustAfterSixSecondsStillControlsBothBurstsInManualMode() {
+        // Replay the ordering in the 0.6.0 recording. Cross was held about 0.45 s
+        // after the old timer had already requested a single landing burst.
+        for (mode in listOf(CycleMode.MANUAL,CycleMode.TIMED)) {
+            val r=Rig(TriggerSession(Tuning(),mode))
+            r.play(pad={t->when {
+                t<3000L -> r.first(t)
+                t in 8640L..13200L -> Pad(crossAt=8640,crossHeld=true)
+                else -> Pad()
+            }},tick={ if (now==20000L) cancelled=true })
+            if (mode==CycleMode.MANUAL) {
+                assertEquals(LandCause.CROSS,r.session.log.landCause)
+                assertEquals(listOf(8640L,9680L),r.times(2).chunked(25).map { it.first() })
+                assertEquals(Phase.VERIFY,r.states[20000L]!!.phase)
+                r.stopOnlyFrom(20040L)
+            } else {
+                assertEquals(LandCause.TIMER,r.session.log.landCause)
+                assertEquals(listOf(8200L),r.times(2).chunked(25).map { it.first() })
+                r.stopOnlyFrom(13200L)
+            }
+        }
+    }
+
+    @Test fun manualRunOutlastsSetupAndBothOldDeadlinesThenWaitsForPilot() {
+        val r=Rig(TriggerSession(Tuning()))
+        assertEquals(CycleMode.MANUAL,r.session.mode)
+        r.play(pad={t->when {
+            t<3000 -> r.first(t)
+            t==62000L -> Pad(r2=1f)
+            t==62200L -> Pad(crossAt=62200,crossHeld=true)
+            t in 65000L..96000L -> Pad(r2=1f,triangleAt=65000)
+            else -> Pad()
+        }},tick={ if (now==102160L) cancelled=true })
+        assertEquals(25,r.times(1).size)
+        assertEquals(Phase.ACTIVE,r.states[62000L]!!.phase)
+        assertNotEquals(Channels(),r.states[62000L]!!.channels)
+        assertEquals(59800L,r.states[62000L]!!.elapsedMs)
+        assertEquals(0L,r.states[62000L]!!.remainingMs)
+        assertEquals(List(25){62200L+it*40},r.times(2))
+        assertTrue(r.frames.filter { it.first in 63200L until 102200L }
+            .all { it.second.contentEquals(Wire.frame(Channels())) })
+        assertEquals(Phase.VERIFY,r.states[102160L]!!.phase)
+        assertEquals(39960L,r.states[102160L]!!.elapsedMs)
+        assertEquals(0,r.session.confirmed)
+        r.stopOnlyFrom(102200L)
+    }
+
+    @Test fun manualLateConfirmationAllowsAnotherManualRunAndCleanExit() {
+        val r=Rig(TriggerSession(Tuning()))
+        r.play(pad={t->when {
+            t<6000 -> r.first(t)
+            t in 17280L..17440L -> Pad(rightY=-.70f)
+            t in 17600L..18440L -> Pad(triangleAt=17600)
+            t==34200L -> Pad(crossAt=34200)
+            else -> Pad()
+        }},tick={out->when(now) {
+            15640L,45640L -> {
+                assertEquals(Phase.VERIFY,out.phase)
+                assertTrue(session.respond(out))
+            }
+            46000L -> {
+                assertEquals(Phase.STANDBY,out.phase)
+                assertTrue(session.respond(out))
+            }
+        }})
+        assertEquals(2,r.session.confirmed)
+        assertEquals(0L,r.states[18200L]!!.elapsedMs)
+        assertEquals(listOf(4160L,34200L),r.times(2).chunked(25).map { it.first() })
+        assertFalse(r.session.stopAttempted)
+        assertTrue(r.times(4).isEmpty())
+    }
+
+    @Test fun manualModeStillStopsOnCancellationOrFaultWhileActiveOrAwaitingCheck() {
+        for (land in listOf(false,true)) for (fault in 0..3) {
+            val r=Rig(TriggerSession(Tuning()))
+            val at=36000L
+            r.play(pad={ if (land || it<3000L) r.first(it) else Pad() },
+                video={ it>=200 && (fault!=0 || it<at) },
+                ui={fault!=1 || it<at},route={fault!=2 || it<at},
+                tick={out->if (now==at-40L) {
+                    assertEquals(if (land) Phase.VERIFY else Phase.ACTIVE,out.phase)
+                    if (fault==3) cancelled=true
+                }})
+            assertEquals(if (land) 25 else 0,r.times(2).size)
+            r.stopOnlyFrom(at)
         }
     }
 

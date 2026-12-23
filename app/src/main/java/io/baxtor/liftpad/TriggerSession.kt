@@ -5,14 +5,17 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** One foreground Wi-Fi connection. Only a human can observe the light and the motors.
  * The sender owns all state transitions. UI responses are tied to the displayed cycle. */
-internal class TriggerSession(private val tuning: Tuning) {
+internal class TriggerSession(private val tuning: Tuning, val mode: CycleMode = CycleMode.MANUAL) {
+    init { require(mode != CycleMode.PRACTICE) }
+    private val timed = mode == CycleMode.TIMED
+
     companion object {
         const val CAMERA_TIMEOUT = 10_000L
         const val CENTER_MS = 1000L
         const val CENTER_PACKETS = 25
         const val IDLE_MS = 30_000L
-        // Independent last resort if a cycle ever fails to advance.
-        const val MAX_CYCLE_MS = TriggerCycle.ACTIVE_LIMIT + TriggerCycle.BACKUP_MS + 500L
+        // Only the timed test has a maximum run length. Fault checks apply in both modes.
+        const val MAX_TIMED_CYCLE_MS = TriggerCycle.ACTIVE_LIMIT + TriggerCycle.BACKUP_MS + 500L
     }
     private val reply = AtomicReference<TriggerOutput?>(null)
     private val started = AtomicBoolean(false)
@@ -56,12 +59,13 @@ internal class TriggerSession(private val tuning: Tuning) {
         var checkRoute = start
         var idleDeadline = start + CAMERA_TIMEOUT
         var activeDeadline = Long.MAX_VALUE
+        var elapsedFrom = 0L
         var firstControl = -1L
         var stableAt = -1L
         var warmPackets = 0
         var active = false
         var cleanExit = false
-        var cycle = TriggerCycle(tuning)
+        var cycle = TriggerCycle(tuning,mode)
         val stick = StickCheck()
         try {
             while (!closed()) {
@@ -113,7 +117,7 @@ internal class TriggerSession(private val tuning: Tuning) {
                     warmPackets = 0
                     stick.reset()
                     log.stickCenteredAt = -1L
-                    cycle = TriggerCycle(tuning)
+                    cycle = TriggerCycle(tuning,mode)
                 } else if (stableAt < 0) stableAt = now
                 val stable = now-stableAt
                 var output = when {
@@ -135,13 +139,13 @@ internal class TriggerSession(private val tuning: Tuning) {
                     else -> cycle.next(now,controls)
                 }
                 if (output.phase == Phase.STOP) {
-                    reason = if (latest.phase == Phase.VERIFY && latest.remainingMs <= Wire.PERIOD_MS+120)
+                    reason = if (timed && latest.phase == Phase.VERIFY && latest.remainingMs <= Wire.PERIOD_MS+120)
                         "Motor stop unconfirmed" else "Input interrupted"
                     break
                 }
                 // Check the timer and fault paths BEFORE accepting the pilot's observation.
                 if (output.phase == Phase.VERIFY && response?.phase == Phase.VERIFY &&
-                    controls.raw.centered() && output.remainingMs > clock()-now) {
+                    controls.raw.centered() && (!timed || output.remainingMs > clock()-now)) {
                     confirmed++
                     log.confirmStationary(now)
                     active = false
@@ -149,7 +153,7 @@ internal class TriggerSession(private val tuning: Tuning) {
                     activeDeadline = Long.MAX_VALUE
                     idleDeadline = now + IDLE_MS
                     stick.reset()
-                    cycle = TriggerCycle(tuning)
+                    cycle = TriggerCycle(tuning,mode)
                     output = TriggerOutput(Phase.STANDBY)
                 }
                 val takeoff = output.command == MotorCommand.TAKEOFF
@@ -171,7 +175,8 @@ internal class TriggerSession(private val tuning: Tuning) {
                     // A send can fail after transmission. Always attempt a stop on error.
                     requested = true
                     active = true
-                    activeDeadline = now + MAX_CYCLE_MS
+                    elapsedFrom = now
+                    if (timed) activeDeadline = now + MAX_TIMED_CYCLE_MS
                 }
                 val round = if (active) confirmed+1 else confirmed
                 write(output.packet())
@@ -179,9 +184,10 @@ internal class TriggerSession(private val tuning: Tuning) {
                 if (takeoff) takeoffSends++
                 if (output.command == MotorCommand.LAND && !landing) {
                     landing = true
+                    elapsedFrom = now
                     log.landCause = output.landCause
                 }
-                latest = output.copy(round = round)
+                latest = output.copy(round = round, elapsedMs = if (active) now-elapsedFrom else 0L)
                 sent++
                 next = maxOf(next + Wire.PERIOD_MS, clock()+15L)
                 next = minOf(next, if (active) activeDeadline else idleDeadline)

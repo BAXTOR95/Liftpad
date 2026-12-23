@@ -11,7 +11,7 @@ class MotorLogTest {
         // Two possible schedules with the same counts and an unconfirmed landing. These offsets are synthetic.
         // A few ms of scheduling jitter can add one packet to a fixed-duration phase.
         for (manual in listOf(true,false)) {
-            val session = TriggerSession(Tuning())
+            val session = TriggerSession(Tuning(),CycleMode.TIMED)
             val launch = 14820L
             val landTick = launch + if (manual) 5960L else 6000L
             var now = 20L
@@ -41,7 +41,7 @@ class MotorLogTest {
     @Test fun successfulSendsUseTwoPortsAndExplainExactlyOneCycle() {
         // Loopback only. Verify source ports, complete byte arrays and the report with a fake clock.
         val local = InetAddress.getByName("127.0.0.1")
-        val run = TriggerSession(Tuning())
+        val run = TriggerSession(Tuning(),CycleMode.TIMED)
         var now = 20L
         val sender = MotorSender(local,run.log) { now }
         val times = mutableListOf<Long>()

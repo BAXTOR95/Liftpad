@@ -8,7 +8,7 @@ import org.junit.Test
 class TriggerReplayTest {
     private fun rehearse(first: Long, stick: Long, launch: Long? = null, manual: Boolean = false): TriggerSession {
         var now = 20L
-        val session = TriggerSession(Tuning())
+        val session = TriggerSession(Tuning(),CycleMode.TIMED)
         val start = launch?.let { it+first }
         val down = if (manual) start!!+3360 else null
         session.log.record(0,7070,7080,Wire.hello())
@@ -70,7 +70,7 @@ class TriggerReplayTest {
     }
 
     @Test fun crossReleaseInFirstBurstReproducesTheUnconfirmed050Report() {
-        val run = TriggerSession(Tuning())
+        val run = TriggerSession(Tuning(),CycleMode.TIMED)
         run.log.record(0,7070,7080,Wire.hello())
         val frames = mutableListOf<ByteArray>()
         var now = 0L
@@ -112,7 +112,7 @@ class TriggerReplayTest {
         val first = 16600L
         val second = 34840L
         for (late in listOf(first,second)) {
-            val run = TriggerSession(Tuning())
+            val run = TriggerSession(Tuning(),CycleMode.TIMED)
             run.log.record(0,7070,7080,Wire.hello())
             val frames = mutableListOf<Pair<Long,ByteArray>>()
             var now = 0L
@@ -161,9 +161,9 @@ class TriggerReplayTest {
         }
     }
 
-    @Test fun practiceWaitsForCrossAndLiveClockStartsAtFirstRequest() {
+    @Test fun practiceWaitsForCrossAndTimedClockStartsAtFirstRequest() {
         for (offline in listOf(true,false)) {
-            val cycle = TriggerCycle(Tuning(),practiceOnly=offline)
+            val cycle = TriggerCycle(Tuning(),if (offline) CycleMode.PRACTICE else CycleMode.TIMED)
             cycle.next(0, Sample(Pad(),0))
             val triangle = Sample(Pad(triangleAt=100),100)
             cycle.next(100,triangle)

@@ -1,10 +1,20 @@
-# Liftpad Lab 0.6.0
+# Liftpad Lab 0.6.1
 
 Liftpad Lab is a native Android app for a DualSense controller and the WiFiUFO camera drone. Use it for offline practice and motor testing with **all four propellers removed**. Never fly with this build. No reliable motor, altitude or touchdown feedback is available.
 
-The supplied APK updates the existing Lab app, including 0.5.1 and 0.5.2, using the same application ID (`io.baxtor.liftpad.lab`) and signing certificate. A local Android Studio build will generally use a different key. The original Liftpad 0.1.0 is a separate app.
+The supplied APK updates the existing Lab app, including 0.6.0, using the same application ID (`io.baxtor.liftpad.lab`) and signing certificate. A local Android Studio build will generally use a different key. The original Liftpad 0.1.0 is a separate app.
 
-## Dedicated controls in 0.6.0
+## Manual motor test in 0.6.1
+
+**Manual is the default.** Leave **Optional timed test** unchecked. With a healthy connection and the app in the foreground, elapsed time alone never requests landing or an emergency stop during a run. Stay with the drone and keep Circle within reach. The app cannot tell whether the motors are spinning.
+
+The count starts at the first takeoff request and restarts at the first Cross landing request. The motor check stays open until you confirm that all four motors are stationary, request an emergency stop or the app detects an interruption. The 30 second setup and between-run limits only apply before a launch or after confirmation.
+
+For the earlier behavior, select **Optional timed test** when enabling the test. That session requests landing on Cross or at six seconds from takeoff, whichever comes first. The timer sends one landing burst. An unconfirmed timed run requests an emergency stop about five seconds after the first landing request. Each new session defaults to manual. Check the button label before you begin.
+
+![Manual test selected in the confirmation dialog](docs/triggers-confirm.png)
+
+### Controls
 
 Use **Triggers** on the controller card. Start in offline practice with drone power disconnected. Move a stick and let it center. Check all three face buttons in practice before considering the motor test.
 
@@ -42,11 +52,11 @@ Liftpad keeps the camera and control sockets open between runs when the pilot ha
 | Stick check | Keeps sending neutral. A camera interruption resets the first check. | Only with a steady light, move the right stick halfway and release. This movement stays local. |
 | Ready for Triangle | Requires a fresh hold after the stick check. Sends up to 25 takeoff packets within one second. | If the light is steady, hold Triangle for 0.6 seconds and release. |
 | Vertical input | Displays or sends limited vertical input after takeoff and release. | Squeeze R2 to go up or L2 to go down. Release both to center. |
-| Landing | Uses Cross or the independent six second timer, whichever comes first. The timer sends a single burst. | Press Cross to request landing. Circle requests an emergency stop. |
-| Check all four motors | Sends neutral while awaiting your observation. About four seconds remain after one burst or three after two. | If any motor is turning or you are unsure, press Circle immediately. Only if all four have stopped, release the controls and tap **All four motors stopped**. |
+| Landing | In manual mode, waits for Cross and then displays elapsed time since the request. | Press Cross to request landing. Circle requests an emergency stop. |
+| Check all four motors | Sends neutral while awaiting your observation. Manual mode has no confirmation deadline. | If any motor is turning or you are unsure, press Circle immediately. Only if all four have stopped, release the controls and tap **All four motors stopped**. |
 | Between runs | Keeps the connection open and sends neutral for up to 30 seconds before idle timeout | Tap **End session** to finish. To repeat, check that the light is still solid, move the right stick halfway, center it and wait for the next Triangle prompt. |
 
-**Circle or the red stop button ends the session.** After any attempted takeoff, this starts an emergency stop sequence. If you miss the motor check, Liftpad attempts 24 emergency stop packets about five seconds after the initial landing request, compared with about 1.8 seconds in 0.4.3. Do not wait for the timer if anything looks wrong. No stop command guarantees a physical stop.
+**Circle or the red stop button ends the session.** After any attempted takeoff, this requests 24 emergency stop packets. Detected faults still trigger the emergency sequence in both modes. No stop command guarantees a physical stop.
 
 ![Simulated motor check](docs/motor-check.png)
 ![Simulated standby prompt](docs/between-runs.png)
@@ -58,7 +68,7 @@ The app counts decoded camera frames and successful local sends. It keeps no vid
 | Reading | Interpretation |
 | --- | --- |
 | Motor checks by pilot | Number of confirmations and runs. The last three checks show the cause of landing and times from the corresponding takeoff request. |
-| Run | Cross, 6 s timer or both on the same control tick. The times with a plus sign are relative to that run's first takeoff send. |
+| Run | Cross in manual mode. In timed mode, Cross, the 6 s timer or both on the same control tick. The times with a plus sign are relative to that run's first takeoff send. |
 | Land to check | Time from the first land send to the pilot's confirmation. This includes reaction time. |
 | Takeoff, Land, Lift within a run | Local packet counts. Land 25 + 25 means two groups with 25 sends each. Lift counts ordinary packets with a nonzero vertical input, including partial trigger movements. |
 | Land bursts, Land to stop | Number of separate landing requests in the unconfirmed run and time between the first landing and first emergency stop sends. |
@@ -163,7 +173,7 @@ The default is 30% per axis, with a 10% stick dead zone and 4% trigger dead zone
 4. Tap **Stop test**. Circle also ends the session on a recognized controller. The app attempts three final neutral packets and closes both sockets. Neither action guarantees that the motors stop. Disconnect the battery. Record the final counts and any LED changes.
 5. An optional separate test allows small physical controller inputs. Only enable it after checking neutral with all propellers still removed. Center both sticks, release the triggers, press R1 and wait for “Limited output.” Immediately move one axis gently, then let go of R1. The sender permits at most 12 counts either side of 128 for up to two seconds per press. It centers earlier if Android stops reporting changes for 400 ms, which can happen while holding a steady input. Release R1 and re-center before another test. Touch preview cannot drive the drone.
 
-Sessions end after 30 seconds, on detected controller removal, Wi-Fi change, focus loss, timing trouble or a send error. A socket cannot ensure the drone receives a neutral command after radio loss. Centering cannot ensure braking, position hold, or a specific motor response. There is no automatic reconnect. Leave the drone grounded until the meanings of the vertical fields, action flags and loss-of-signal behavior are independently established.
+The separate **Bench test** ends after 30 seconds, on detected controller removal, Wi-Fi change, focus loss, timing trouble or a send error. A socket cannot ensure the drone receives a neutral command after radio loss. Centering cannot ensure braking, position hold, or a specific motor response. There is no automatic reconnect. Leave the drone grounded until the meanings of the vertical fields, action flags and loss-of-signal behavior are independently established.
 
 ## Build and tests
 
@@ -171,7 +181,7 @@ Open this directory in Android Studio with JDK 17, Android SDK Platform 35 and B
 
 On Windows, run `gradlew.bat :app:assembleDebug :app:testDebugUnitTest`. On macOS or Linux, run `./gradlew :app:assembleDebug :app:testDebugUnitTest`. The APK appears in `app/build/outputs/apk/debug/`. Gradle 8.11.1, AGP 8.9.2, Kotlin 2.1.10, minSdk 26, targetSdk 35. Sony lists Android 12 or newer for DualSense support.
 
-`RepeatSessionTest.kt` exercises two runs on a single loopback connection, new input requirements, missed confirmations, loss of video, interruptions, send failures and the emergency path. `TriggerReplayTest.kt` replays synthetic inputs based on previous reports, including explicit cancellations at the earlier stop times. These tests cannot simulate the drone’s firmware or the physical motors.
+`RepeatSessionTest.kt` exercises a late Cross press in both modes, a simulated minute before landing, delayed pilot confirmation, two runs on a single loopback connection, new input requirements, missed timed confirmations, loss of video, interruptions, send failures and the emergency path. `TriggerReplayTest.kt` replays synthetic inputs based on previous reports, including explicit cancellations at the earlier stop times. These tests cannot simulate the drone’s firmware or the physical motors.
 
 Tests use loopback UDP for the camera request and response and the motor sequence (127.0.0.1 on ports 7060, 7070 and 7080), simulated Android views for the document picker, and synthetic image fragments. They also cover the packet format, malformed frames, independent controls, dead zones, proportional trigger mixing, bounded output, timeout and release behavior, camera fragment handling and Android UI behavior. The optional capture tests read the original PCAPdroid files from an absolute directory specified by the environment variable `LIFTPAD_CAPTURES`. These tests skip if the variable is unset. The labeled test uses PCAPdroid_22_Dec_20_07_51.pcap. Raw captures stay out of the project. To save Robolectric renders set `LIFTPAD_SCREENSHOTS` to an existing directory before running tests with `--rerun-tasks`.
 
@@ -205,7 +215,7 @@ The private sample and signing key are excluded from this project. The optional 
 All production Kotlin files are under `app/src/main/java/io/baxtor/liftpad/`.
 
 * `TriggerActivity.kt` separates offline practice and the real motor test.
-* `TriggerCycle.kt` implements the input gestures, time limits and mutually exclusive command encoding.
+* `TriggerCycle.kt` implements the input gestures, optional time limits and mutually exclusive command encoding.
 * `StickCheck.kt` recognizes a new right stick movement and release with the other controls centered.
 * `TriggerSession.kt` owns the live session, per-run safety checks, pilot confirmations and terminal emergency stop sequence.
 * `MotorLog.kt` checks successful local sends against the captured action bytes and summarizes timing and port information.

@@ -6,6 +6,8 @@ internal enum class MotorCommand(val code: Int) {
     NONE(0), TAKEOFF(1), LAND(2), STOP(4)
 }
 
+internal enum class CycleMode { MANUAL, TIMED, PRACTICE }
+
 internal enum class Phase { WAITING, CAMERA, NEUTRAL, CHECK_STICK, RECENTER, CENTER, READY, HOLD_TRIANGLE, START, ACTIVE, LAND, SETTLE, VERIFY, STANDBY, STOP, DONE }
 
 internal enum class LandCause(val label: String) {
@@ -22,7 +24,8 @@ internal data class TriggerOutput(
     val remainingMs: Long = 0L,
     val landCause: LandCause? = null,
     val round: Int = 0,
-    val landStep: LandStep = LandStep.SINGLE
+    val landStep: LandStep = LandStep.SINGLE,
+    val elapsedMs: Long = 0L
 ) {
     fun packet(): ByteArray {
         require(command == MotorCommand.NONE || channels == Channels())
@@ -34,8 +37,11 @@ internal data class TriggerOutput(
 }
 
 /** Controller intent only. Does not infer a takeoff, hover, ground contact or successful landing.
- * One cycle, with an independent deadline for the landing request. All times are uptime ms. */
-internal class TriggerCycle(private val tuning: Tuning, private val practiceOnly: Boolean = false) {
+ * Only the optional timed mode requests landing or emergency stop by elapsed time. */
+internal class TriggerCycle(private val tuning: Tuning, mode: CycleMode = CycleMode.MANUAL) {
+    private val practiceOnly = mode == CycleMode.PRACTICE
+    private val timed = mode == CycleMode.TIMED
+
     companion object {
         const val HOLD = 600L
         const val ACTION = 1000L
@@ -72,8 +78,8 @@ internal class TriggerCycle(private val tuning: Tuning, private val practiceOnly
     // The reference capture has 25 land frames, one centered frame and 25 land frames.
     // This is a deliberate controller gesture. The capture doesn't identify touch duration.
     private fun landing(now: Long, s: Sample): TriggerOutput {
-        val remaining = BACKUP_MS - (now - firstLand)
-        if (!practiceOnly && remaining <= 0L) {
+        val remaining = if (timed) BACKUP_MS - (now - firstLand) else 0L
+        if (timed && remaining <= 0L) {
             enter(Phase.STOP,now)
             return command(now,MotorCommand.STOP)
         }
@@ -103,7 +109,7 @@ internal class TriggerCycle(private val tuning: Tuning, private val practiceOnly
     }
 
     private fun timeLeft(now: Long) =
-        if (practiceOnly) 0L else (ACTIVE_LIMIT - (now-started)).coerceAtLeast(0L)
+        if (!timed) 0L else (ACTIVE_LIMIT - (now-started)).coerceAtLeast(0L)
 
     fun next(now: Long, s: Sample, ready: Boolean = true): TriggerOutput {
         require(now >= 0 && now >= last)
@@ -157,7 +163,7 @@ internal class TriggerCycle(private val tuning: Tuning, private val practiceOnly
         // Retain quick taps between two sends. Landing also overrides an
         // unfinished takeoff burst or a trigger that has not been released.
         val cross = pad.crossAt > started && now-pad.crossAt in 0L..160L
-        val timer = !practiceOnly && now - started >= ACTIVE_LIMIT
+        val timer = timed && now - started >= ACTIVE_LIMIT
         if (timer || cross) {
             landCause = when {
                 timer && cross -> LandCause.BOTH

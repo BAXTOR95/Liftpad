@@ -10,7 +10,7 @@ class TriggerTest {
     private val center = Sample(neutral,0)
     private val take = Sample(Pad(triangleAt=100),0)
     private fun started(swap: Boolean = false): TriggerCycle {
-        val c = TriggerCycle(Tuning(swapVertical=swap))
+        val c = TriggerCycle(Tuning(swapVertical=swap),CycleMode.TIMED)
         assertEquals(Phase.READY,c.next(0,center).phase)
         assertEquals(Phase.HOLD_TRIANGLE,c.next(100,take).phase)
         assertEquals(MotorCommand.NONE,c.next(699,take).command)
@@ -169,7 +169,7 @@ class TriggerTest {
         var now=20L
         var closed=false
         val data=mutableListOf<ByteArray>()
-        val session=TriggerSession(Tuning())
+        val session=TriggerSession(Tuning(),CycleMode.TIMED)
         // Simulate the historical first video readiness on a 40 ms polling grid.
         fun run(
             route:(Long)->Boolean={true}, video:(Long)->Boolean={it>=7060L}, ui:(Long)->Boolean={true},
@@ -237,7 +237,7 @@ class TriggerTest {
     }
     @Test fun requiresANewNeutralReportAfterConsent() {
         var now = 20000L
-        val session = TriggerSession(Tuning())
+        val session = TriggerSession(Tuning(),CycleMode.TIMED)
         session.run({now},{now+=it},{false},{true},{true},{true},
             { if (now<32460) Sample(neutral,19500) else Sample(Pad(triangleAt=32460),now) },
             { assertEquals(0,it[10].toInt()) })
@@ -247,7 +247,7 @@ class TriggerTest {
 
     @Test fun schedulerStallTerminatesWithStopOnly() {
         var now=20L
-        val session=TriggerSession(Tuning())
+        val session=TriggerSession(Tuning(),CycleMode.TIMED)
         val flags=mutableListOf<Int>()
         session.run({now},{now+=it; if(now==13260L) now+=1000L},{false},{true},{true},{true},
             { Sample(when { now in 12100L..12220L -> Pad(rightX=.7f); now>=12460L -> Pad(triangleAt=12460); else -> neutral },now) },{ flags.add(it[10].toInt()) })
