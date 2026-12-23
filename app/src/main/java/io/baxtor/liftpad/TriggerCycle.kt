@@ -8,7 +8,7 @@ internal enum class MotorCommand(val code: Int) {
     NONE(0), TAKEOFF(1), LAND(2), STOP(4)
 }
 
-internal enum class Phase { WAITING, CAMERA, NEUTRAL, LED, RECENTER, CENTER, READY, HOLD_R2, START, ACTIVE, HOLD_L2, LAND, SETTLE, STOP, DONE }
+internal enum class Phase { WAITING, CAMERA, NEUTRAL, CHECK_STICK, RECENTER, CENTER, READY, HOLD_R2, START, ACTIVE, HOLD_L2, LAND, SETTLE, STOP, DONE }
 
 internal enum class LandCause(val label: String) {
     L2("L2 hold"), TIMER("6 s timer"), BOTH("L2 and timer together")
@@ -33,7 +33,7 @@ internal data class TriggerOutput(
 
 /** Controller intent only. Does not infer a takeoff, hover, ground contact or successful landing.
  * One cycle, with an independent deadline for the landing request. All times are uptime ms. */
-internal class TriggerCycle(private val tuning: Tuning) {
+internal class TriggerCycle(private val tuning: Tuning, private val practiceOnly: Boolean = false) {
     companion object {
         const val HOLD = 600L
         const val ACTION = 1000L
@@ -59,7 +59,11 @@ internal class TriggerCycle(private val tuning: Tuning) {
 
     private fun command(now: Long, action: MotorCommand) =
         TriggerOutput(phase, action, progress = ((now - since) / ACTION.toFloat()).coerceIn(0f,1f),
+            remainingMs = if (action == MotorCommand.TAKEOFF) timeLeft(now) else 0L,
             landCause = if (action == MotorCommand.LAND) landCause else null)
+
+    private fun timeLeft(now: Long) =
+        if (practiceOnly) 0L else (ACTIVE_LIMIT - (now-started)).coerceAtLeast(0L)
 
     fun next(now: Long, s: Sample, ready: Boolean = true): TriggerOutput {
         require(now >= 0 && now >= last)
@@ -126,7 +130,7 @@ internal class TriggerCycle(private val tuning: Tuning) {
         val left = pad.l2 >= FULL && pad.r2 <= RELEASED && s.lastEvent > started
         if (!left) lowering = -1
         if (left && lowering < 0) lowering = now
-        val timer = now - started >= ACTIVE_LIMIT
+        val timer = !practiceOnly && now - started >= ACTIVE_LIMIT
         val held = lowering >= 0 && now - lowering >= HOLD
         if (timer || held) {
             landCause = when {
@@ -145,6 +149,6 @@ internal class TriggerCycle(private val tuning: Tuning) {
             Mixer.map(pad,tuning).lift else 0f
         val ch = Motion(0f,0f,0f,lift).encode(tuning.swapVertical,limit=12)
         return TriggerOutput(phase,channels=ch,progress=if (left) (now-lowering)/HOLD.toFloat() else 0f,
-            remainingMs=(ACTIVE_LIMIT - (now-started)).coerceAtLeast(0L))
+            remainingMs=timeLeft(now))
     }
 }

@@ -11,7 +11,7 @@ class MotorLogTest {
         // Two possible schedules for the observed counts. These offsets are synthetic.
         // A few ms of scheduling jitter can add one packet to a fixed-duration phase.
         for (manual in listOf(true,false)) {
-            val session = TriggerSession(TriggerCycle(Tuning()))
+            val session = TriggerSession(Tuning())
             val launch = 14820L
             val landTick = launch + if (manual) 5960L else 6000L
             var now = 0L
@@ -23,7 +23,7 @@ class MotorLogTest {
                 if (manual && now == landTick+1040L) now += 1L
             },{false},{true},{true},{true},{
                 Sample(when {
-                    now in 12600L..13000L -> Pad(leftX=.7f)
+                    now in 12600L..13000L -> Pad(rightX=.7f)
                     now in (launch-600L)..(launch+300L) -> Pad(r2=1f)
                     manual && now >= landTick-600L -> Pad(l2=1f)
                     else -> Pad()
@@ -41,7 +41,7 @@ class MotorLogTest {
     @Test fun successfulSendsUseTwoPortsAndExplainExactlyOneCycle() {
         // Loopback only. Verify source ports, complete byte arrays and the report with a fake clock.
         val local = InetAddress.getByName("127.0.0.1")
-        val run = TriggerSession(TriggerCycle(Tuning()))
+        val run = TriggerSession(Tuning())
         var now = 0L
         val sender = MotorSender(local,run.log) { now }
         val times = mutableListOf<Long>()
@@ -61,7 +61,7 @@ class MotorLogTest {
                     assertEquals("cc5a01820236b7",receive(7070))
                     run.run({now},{now+=it},{false},{true},{true},{true},{
                         Sample(when (now) {
-                            in 12100L..12220L -> Pad(leftY=.65f)
+                            in 12100L..12220L -> Pad(rightY=.65f)
                             in 12460L..13180L -> Pad(r2=1f)
                             in 14900L..15900L -> Pad(l2=1f)
                             else -> Pad()
@@ -85,7 +85,7 @@ class MotorLogTest {
         assertEquals(List(24) { 4 },flags.takeLast(24))
         val report = run.log.summary(120)
         for (s in listOf("7070 / 7060  →  7080","7.06 s","6.00 s","Neutral before launch  150",
-            "LED marked steady  5.20 s","L2 hold","Land +2.44 s","Stop +4.24 s",
+            "Stick centered  5.20 s","L2 hold","Land +2.44 s","Stop +4.24 s",
             "Takeoff  25","Land  25","Stop  24","Longest gap  40 ms","Mismatches  0","Controls  ${flags.size}"))
             assertTrue(report, report.contains(s))
     }

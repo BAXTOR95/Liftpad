@@ -2,7 +2,9 @@ package io.baxtor.liftpad
 
 /** Only used by the explicitly enabled, propellers-off test. Its clock and output sink can
  * be replaced by a simulated link. No acknowledgment or motor state is provided by the drone. */
-internal class TriggerSession(private val cycle: TriggerCycle) {
+internal class TriggerSession(tuning: Tuning) {
+    // Do not accept a caller's cycle. Offline practice never gets a sender.
+    private val cycle = TriggerCycle(tuning, practiceOnly = false)
     // Approximate the startup seen in the labeled capture. Delays are an experiment,
     // never a substitute for the camera, neutral-input and fresh R2 requirements.
     companion object {
@@ -37,7 +39,7 @@ internal class TriggerSession(private val cycle: TriggerCycle) {
         val absoluteDeadline = idleDeadline + 10_000L
         var next = start
         var check = start
-        val lights = LedCheck()
+        val stick = StickCheck()
         var firstControl = -1L
         try {
             while (!closed()) {
@@ -45,9 +47,12 @@ internal class TriggerSession(private val cycle: TriggerCycle) {
                 if (now < start || now - next > 120L) { reason = "Timing gap"; break }
                 if (now >= absoluteDeadline || (!requested && now >= idleDeadline)) {
                     reason = when {
-                        firstControl < 0 -> "No fresh camera link"
-                        lights.markedAt < 0 -> "LED check timed out"
-                        else -> "Time limit reached"
+                        firstControl < 0 || latest.phase == Phase.WAITING -> "No fresh camera link"
+                        latest.phase == Phase.NEUTRAL -> "Setup ended during centered controls"
+                        latest.phase == Phase.RECENTER -> "Right stick did not return to center in time"
+                        stick.centeredAt < 0 -> "No stick confirmation"
+                        latest.phase == Phase.HOLD_R2 -> "Setup ended during the R2 hold"
+                        else -> "Setup ended without a full R2 hold"
                     }
                     break
                 }
@@ -74,25 +79,28 @@ internal class TriggerSession(private val cycle: TriggerCycle) {
                     next = now
                 }
                 val elapsed = now - firstControl
-                val output = when {
+                val step = when {
                     elapsed < CENTER_MS || sent < 125 -> TriggerOutput(Phase.NEUTRAL,
                         progress = minOf(elapsed/CENTER_MS.toFloat(),sent/125f),
                         remainingMs = maxOf(CENTER_MS-elapsed,(125L-sent)*Wire.PERIOD_MS))
                     !requested && !video -> {
-                        lights.reset()
-                        log.ledMarkedAt = -1L
+                        stick.reset()
+                        log.stickCenteredAt = -1L
                         cycle.next(now,controls,false)
                     }
-                    !requested && lights.markedAt < 0L -> {
-                        val wait = lights.waitPhase(now, controls)
-                        if (wait != null) TriggerOutput(wait, remainingMs = idleDeadline-now)
+                    !requested && stick.centeredAt < 0L -> {
+                        val wait = stick.waitPhase(now, controls)
+                        if (wait != null) TriggerOutput(wait)
                         else {
-                            log.ledMarkedAt = lights.markedAt
+                            log.stickCenteredAt = stick.centeredAt
                             cycle.next(now,controls,true)
                         }
                     }
                     else -> cycle.next(now,controls,video)
                 }
+                // This is the setup deadline, never an estimate of LED status.
+                val output = if (!requested && step.command == MotorCommand.NONE &&
+                    step.phase != Phase.NEUTRAL) step.copy(remainingMs = idleDeadline-now) else step
                 if (output.command == MotorCommand.STOP) {
                     reason = if (landing) "Cycle complete" else "Input interrupted"
                     break
@@ -126,7 +134,7 @@ internal class TriggerSession(private val cycle: TriggerCycle) {
                     try { write(bytes); stopSends++; sent++ } catch (_: Exception) { }
                 }
             }
-            if (reason.isEmpty()) reason = "Test ended"
+            if (reason.isEmpty()) reason = if (requested) "Test interrupted" else "Setup cancelled"
             latest = TriggerOutput(Phase.DONE)
         }
     }

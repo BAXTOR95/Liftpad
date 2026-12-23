@@ -75,7 +75,7 @@ class TriggerUiTest {
         assertFalse(view("Motor test…")!!.isEnabled)
         controls(1f)
         waitMs(800)
-        assertNull(view("Takeoff request"))
+        assertNull(view("Release R2"))
         controls()
         present("Ready for R2")
         shot(root,name)
@@ -84,10 +84,13 @@ class TriggerUiTest {
         present("Keep holding R2")
         assertFalse(view("Motor test…")!!.isEnabled)
         waitMs(650)
-        present("Takeoff request")
+        present("Release R2")
         controls()
         waitMs(1050)
-        present("Height control")
+        present("Practice at your pace")
+        waitMs(8400)
+        present("Practice at your pace")
+        assertFalse(view("Motor test…")!!.isEnabled)
         controls(l=1f)
         waitMs(680)
         present("Landing request")
@@ -125,7 +128,7 @@ class TriggerUiTest {
         val loop=shadowOf(Looper.getMainLooper())
         val log=MotorLog()
         log.record(0,7070,7080,Wire.hello())
-        log.ledMarkedAt=12260L
+        log.stickCenteredAt=12260L
         log.landCause=LandCause.L2
         var current=7060L
         for ((cmd, count) in listOf(MotorCommand.NONE to 145,MotorCommand.TAKEOFF to 25,
@@ -139,10 +142,11 @@ class TriggerUiTest {
             a.javaClass.getDeclaredField(k).apply { isAccessible=true; set(a,v) }
         }
         field("report",log.summary(155))
-        field("summary","Cycle complete. Keep clear and disconnect power. Local sends only. Motor response unknown.")
+        field("headline",log.headline())
+        field("summary","Keep clear and disconnect power. Liftpad can’t verify motor response.")
         loop.idleFor(200,TimeUnit.MILLISECONDS)
         val shown=nodes(root).filterIsInstance<TextView>().filter { it.isShown }
-        assertTrue(shown.any { it.text=="Test ended" })
+        assertTrue(shown.any { it.text=="L2 requested landing" })
         val details=shown.single { it.text.contains("Mismatches  0") }
         assertTrue(details.text.contains("Takeoff  25"))
         assertTrue(details.text.contains("L2 hold"))
@@ -151,6 +155,61 @@ class TriggerUiTest {
         details.getLocationOnScreen(pos)
         assertTrue(pos[1]+details.height < root.height)
         shot(root,"motor-report")
+        // A controller bump must not clear the only copy of a report.
+        val now=SystemClock.uptimeMillis()
+        val e=MotionEvent.obtain(now,now,MotionEvent.ACTION_MOVE,1,
+            arrayOf(MotionEvent.PointerProperties().apply {id=0}),
+            arrayOf(MotionEvent.PointerCoords().apply {setAxisValue(MotionEvent.AXIS_X,.8f)}),
+            0,0,1f,1f,35,0,InputDevice.SOURCE_JOYSTICK,0)
+        a.dispatchGenericMotionEvent(e)
+        e.recycle()
+        loop.idleFor(100,TimeUnit.MILLISECONDS)
+        assertTrue(details.text.contains("Takeoff  25"))
+        shown.single { it.text=="Practice offline" }.performClick()
+        loop.idleFor(100,TimeUnit.MILLISECONDS)
+        assertTrue(nodes(root).filterIsInstance<TextView>().any { it.isShown && it.text=="PRACTICE" })
+        assertFalse(nodes(root).filterIsInstance<Button>().single { it.text=="Motor test…" }.isEnabled)
+        life.pause().stop().destroy()
+    }
+
+    @Test @Config(qualifiers="w412dp-h892dp-port-mdpi")
+    fun preflightAndLandingPromptsUseDifferentClocks() {
+        val life=Robolectric.buildActivity(TriggerActivity::class.java).setup()
+        life.windowFocusChanged(true)
+        val a=life.get()
+        val root=a.window.decorView
+        val loop=shadowOf(Looper.getMainLooper())
+        val run=TriggerSession(Tuning())
+        // Never call start(). Present frozen session snapshots without opening a socket.
+        val inert=BenchLink(a,Tuning(),false,run) {_,_-> fail("Unexpected network session") }
+        fun set(target:Any,k:String,v:Any) {
+            target.javaClass.getDeclaredField(k).apply { isAccessible=true; set(target,v) }
+        }
+        set(a,"id",35)
+        set(a,"link",inert)
+        fun show(output:TriggerOutput): List<String> {
+            set(run,"latest",output)
+            loop.idleFor(100,TimeUnit.MILLISECONDS)
+            return nodes(root).filterIsInstance<TextView>().filter { it.isShown }.map { it.text.toString() }
+        }
+        val wait=show(TriggerOutput(Phase.CHECK_STICK,remainingMs=18500))
+        assertTrue(wait.contains("Wait for a steady light"))
+        assertTrue(wait.any { it.contains("Setup ends in 19 s") })
+        assertFalse(wait.any { it.contains("Landing timer") })
+        shot(root,"light-prompt")
+        set(run,"requested",true)
+        val start=show(TriggerOutput(Phase.START,remainingMs=5960))
+        assertTrue(start.contains("Release R2"))
+        assertTrue(start.contains("Landing timer   6.0 s"))
+        val active=show(TriggerOutput(Phase.ACTIVE,remainingMs=4780))
+        assertTrue(active.contains("Hold L2 to land"))
+        assertTrue(active.contains("Landing timer   4.8 s"))
+        assertTrue(active.any { it.contains("Stop motors") })
+        shot(root,"landing-prompt")
+        val land=show(TriggerOutput(Phase.LAND,landCause=LandCause.L2))
+        assertFalse(land.any { it.contains("Landing timer") })
+        assertTrue(land.any { it.startsWith("L2 hold") })
+        set(run,"requested",false)
         life.pause().stop().destroy()
     }
 }

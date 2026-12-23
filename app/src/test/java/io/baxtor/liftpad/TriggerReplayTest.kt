@@ -1,0 +1,105 @@
+package io.baxtor.liftpad
+
+import org.junit.Assert.*
+import org.junit.Test
+
+/** Synthetic controller events and small timing variations consistent with three reports.
+ * These do not estimate what the pilot saw, or whether a motor responded. No I/O. */
+class TriggerReplayTest {
+    private fun rehearse(first: Long, stick: Long, launch: Long? = null, manual: Boolean = false): TriggerSession {
+        var now = 0L
+        val session = TriggerSession(Tuning())
+        val start = launch?.let { it+first }
+        val down = if (manual) start!!+3360 else null
+        session.log.record(0,7070,7080,Wire.hello())
+        session.run({now},{
+            now += it
+            if (first==9030L && now==9020L) now+=10
+            if (manual) {
+                // Small scheduling slips at stage boundaries add a frame to each burst.
+                if (now == start) now+=2
+                if (now == down) now+=2
+                if (now == down!!+600) now+=3
+                if (now == down+1640) now+=4
+                if (now == down+2480) now+=3
+            }
+        },{false},{true},{it>=first},{true},{
+            val pad = when {
+                now-first in (stick-240) until stick -> Pad(rightX=.7f)
+                start!=null && now in start-600..start+350 -> Pad(r2=1f)
+                down!=null && now in down..down+1000 -> Pad(l2=1f)
+                else -> Pad()
+            }
+            Sample(pad,now)
+        },{
+            if (start==null || now<start) assertArrayEquals(Wire.frame(Channels()),it)
+            session.log.record(now,7060,7080,it)
+        })
+        return session
+    }
+
+    @Test fun firstReportTimerAfterSixSeconds() {
+        val session = rehearse(7300,10760,16200)
+        val report = session.log.summary(252)
+        assertEquals("Timer requested landing",session.log.headline())
+        for (s in listOf("Land +6.00 s","Stop +7.80 s","Controls  624","Neutral before launch  405",
+            "Takeoff  25","Land  25","Stop  24","Mismatches  0")) assertTrue(report, s in report)
+    }
+
+    @Test fun secondReportStickWithoutLaunchHasNoLedClaimOrAction() {
+        val session = rehearse(9030,11560)
+        val report = session.log.summary(265)
+        assertEquals("No takeoff sent",session.log.headline())
+        assertEquals("Setup ended without a full R2 hold",session.reason)
+        assertFalse(session.requested)
+        assertFalse("LED" in report || "steady" in report)
+        for (s in listOf("Controls  701","Neutral packets  701","Stick centered  11.56 s",
+            "Takeoff  0","Land  0","Stop  0","Mismatches  0")) assertTrue(report, s in report)
+    }
+
+    @Test fun thirdReportManualLandAndLaterStop() {
+        val session = rehearse(7060,15840,18040,true)
+        val report = session.log.summary(254)
+        assertEquals("L2 requested landing",session.log.headline())
+        for (s in listOf("Land +3.96 s","Stop +5.84 s","Controls  621","Neutral before launch  451",
+            "Takeoff  26","Land  26","Stop  24","Mismatches  0")) assertTrue(report, s in report)
+    }
+
+    @Test fun practiceWaitsForL2AndLiveClockStartsAtFirstRequest() {
+        for (offline in listOf(true,false)) {
+            val cycle = TriggerCycle(Tuning(),practiceOnly=offline)
+            cycle.next(0, Sample(Pad(),0))
+            val r2 = Sample(Pad(r2=1f),100)
+            cycle.next(100,r2)
+            val start = cycle.next(700,r2)
+            assertEquals(Phase.START,start.phase)
+            assertEquals(if (offline) 0L else 6000L,start.remainingMs)
+            val rest = Sample(Pad(),900)
+            assertEquals(if (offline) 0L else 5800L,cycle.next(900,rest).remainingMs)
+            assertEquals(Phase.ACTIVE,cycle.next(6699,rest).phase)
+            if (offline) {
+                assertEquals(Phase.ACTIVE,cycle.next(60000,rest).phase)
+                val l2 = Sample(Pad(l2=1f),61000)
+                assertEquals(Phase.HOLD_L2,cycle.next(61000,l2).phase)
+                assertEquals(LandCause.L2,cycle.next(61600,l2).landCause)
+            } else assertEquals(LandCause.TIMER,cycle.next(6700,rest).landCause)
+        }
+    }
+
+    @Test fun stickHeldThroughPromptLeftStickOrStaleEventsDoNotCount() {
+        val check = StickCheck()
+        fun step(now: Long, pad: Pad, event: Long = now) = check.waitPhase(now,Sample(pad,event))
+        val move = Pad(rightY=-.8f)
+        assertEquals(Phase.CHECK_STICK,step(0,move))
+        assertEquals(Phase.CHECK_STICK,step(50,move))
+        assertEquals(Phase.CHECK_STICK,step(100,Pad()))
+        assertEquals(Phase.CHECK_STICK,step(150,Pad(leftX=.9f)))
+        assertEquals(Phase.CHECK_STICK,step(200,Pad()))
+        assertEquals(Phase.CHECK_STICK,step(450,move,250))
+        assertEquals(Phase.CHECK_STICK,step(500,Pad()))
+        assertEquals(-1L,check.centeredAt)
+        assertEquals(Phase.RECENTER,step(550,move))
+        assertNull(step(600,Pad()))
+        assertEquals(600L,check.centeredAt)
+    }
+}

@@ -13,7 +13,7 @@ internal class MotorLog {
     private var launch = -1L
     private var landTime = -1L
     private var stopTime = -1L
-    var ledMarkedAt = -1L
+    var stickCenteredAt = -1L
     var landCause: LandCause? = null
     private var videoPort = -1
     private var controlPort = -1
@@ -57,6 +57,16 @@ internal class MotorLog {
         }
     }
 
+    fun headline(): String = when {
+        launch < 0 -> "No takeoff sent"
+        stopTime < 0 -> "Stop send failed"
+        landTime < 0 -> "Stop requested"
+        landCause == LandCause.L2 -> "L2 requested landing"
+        landCause == LandCause.TIMER -> "Timer requested landing"
+        landCause == LandCause.BOTH -> "L2 and timer coincided"
+        else -> "Landing requested"
+    }
+
     fun summary(frames: Int): String {
         fun delay(a: Long, b: Long) = String.format(Locale.US,"%.2f s",(b-a)/1000.0)
         return buildString {
@@ -72,10 +82,10 @@ internal class MotorLog {
             if (hello < 0) { append("\nNo startup packet sent."); return@buildString }
             if (first < 0) { append("\nNo controls sent."); return@buildString }
             append("\nUDP  $videoPort / $controlPort  →  $destination")
-            if (ledMarkedAt >= first) append("\nLED marked steady  ${delay(first,ledMarkedAt)} into controls")
+            if (stickCenteredAt >= first) append("\nStick centered  ${delay(first,stickCenteredAt)} into controls")
             append("\nCamera only  ${delay(hello,first)}")
             if (launch >= 0) append("    ·    Centered  ${delay(first,launch)}")
-            append("\nNeutral before launch  $centered")
+            append(if (launch >= 0) "\nNeutral before launch  $centered" else "\nNeutral packets  $centered")
             append("\nTakeoff  $take    ·    Land  $land    ·    Stop  $stop")
             append("\nLongest gap  $maxGap ms    ·    Mismatches  $different")
         }
