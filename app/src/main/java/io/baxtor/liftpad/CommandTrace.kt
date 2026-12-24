@@ -14,7 +14,7 @@ internal class CommandTrace(private val capacity: Int = 16_384) {
 
     fun add(at: Long, source: Int, bytes: ByteArray) {
         if (source == Wire.HELLO_PORT) {
-            if (!bytes.contentEquals(Wire.hello())) return
+            if (!bytes.contentEquals(Wire.hello()) && !bytes.contentEquals(Wire.switchCamera())) return
         } else if (source != Wire.DATA_PORT || !Wire.valid(bytes)) return
         if (first < 0) first = at
         if (rows.size == capacity) rows.removeFirst()
@@ -28,7 +28,9 @@ internal class CommandTrace(private val capacity: Int = 16_384) {
             for (row in rows) {
                 val data = row.bytes
                 fun byte(i: Int) = data[i].toInt() and 255
-                val columns = if (row.port == Wire.HELLO_PORT) "hello,,,," else
+                val columns = if (row.port == Wire.HELLO_PORT) {
+                    if (data.contentEquals(Wire.hello())) "hello,,,," else "lens,,,,"
+                } else
                     "${hex[byte(10)]},${byte(6)},${byte(7)},${byte(8)},${byte(9)}"
                 val payload = data.joinToString("") { hex[it.toInt() and 255] }
                 writer.appendLine("${row.number},${row.ms},${row.port},$columns,$payload")

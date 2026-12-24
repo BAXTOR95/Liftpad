@@ -37,6 +37,7 @@ class MainActivity : Activity(), InputManager.InputDeviceListener {
     private lateinit var tuneButton: Button
     private lateinit var testButton: Button
     private lateinit var cameraButton: Button
+    private lateinit var flightButton: Button
     private lateinit var triggerButton: Button
     private lateinit var instruction: TextView
     private lateinit var rawLabel: TextView
@@ -117,6 +118,21 @@ class MainActivity : Activity(), InputManager.InputDeviceListener {
         }
         titleRow.addView(status)
         root.addView(titleRow, fill())
+        flightButton = action("Flight mode",mint,bg) {
+            if (link == null) startActivity(Intent(this,FlightActivity::class.java)
+                .putExtra("device",padId ?: -1))
+        }.apply {
+            typeface = Typeface.create("sans-serif-medium",Typeface.NORMAL)
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(0xffb7fced.toInt(),mint,0xff60cfde.toInt())).apply { cornerRadius = dp(13).toFloat() }
+            setCompoundDrawablesWithIntrinsicBounds(R.drawable.flight,0,R.drawable.enter,0)
+            compoundDrawablePadding = dp(10)
+            contentDescription = "Flight mode. Open landscape cockpit in offline practice"
+        }
+        root.addView(flightButton,fill(if (compact) 44 else 51).apply {
+            setMargins(dp(16),dp(2),dp(16),dp(if(compact) 4 else 8))
+        })
         val scroll = ScrollView(this).apply { isFillViewport = true }
         val body = stack(wide).apply {
             gravity = Gravity.TOP
@@ -269,6 +285,8 @@ class MainActivity : Activity(), InputManager.InputDeviceListener {
         tuneButton.alpha = if (session == null) 1f else .4f
         testButton.text = if (session == null) "Bench test" else "Stop test"
         cameraButton.isEnabled = session == null
+        flightButton.isEnabled = session == null
+        flightButton.alpha = if (session == null) 1f else .35f
         triggerButton.isEnabled = session == null
         triggerButton.alpha = if (session == null) 1f else .35f
         cameraButton.alpha = if (session == null) 1f else .35f

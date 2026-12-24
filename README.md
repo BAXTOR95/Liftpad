@@ -1,10 +1,55 @@
-# Liftpad Lab 0.10.1
+# Liftpad Lab 0.11.0
 
-Liftpad Lab is a native Android app for a DualSense controller and the WiFiUFO camera drone. Use it for offline practice and motor testing with **all four propellers removed**. Never fly with this build. No reliable motor, altitude or touchdown feedback is available.
+Liftpad Lab connects a DualSense controller to an Android phone and a WiFiUFO camera drone. **Flight mode** opens in landscape with offline practice, a camera viewer and optional real four-axis control.
 
-The supplied APK updates the existing Lab app, including 0.10.0, using the same application ID (`io.baxtor.liftpad.lab`) and signing certificate. A local Android Studio build will generally use a different key. The original Liftpad 0.1.0 is a separate app.
+![Flight mode in offline practice, with move and lift inputs](docs/flight-input.png)
 
-## Changes in 0.10.1
+**Experimental hardware support.** Liftpad has no reliable feedback for motor state, altitude, touchdown or battery. Landing requests have failed in both apps. The physical directions and recovery after an emergency stop are unverified. Do not fly an aircraft that cannot lift under its stock controller. Keep propellers off for motor tests. Disconnect the battery before handling propellers. Match each blade letter to its arm as shown on printed page 5 of the supplied manual.
+
+The private APK updates the existing Lab installation with the same app ID (`io.baxtor.liftpad.lab`) and certificate. Android Studio usually signs local builds with a different key. The original Liftpad 0.1.0 is a separate app.
+
+## Flight mode
+
+1. **Practice offline.** Open **Flight mode** from the home screen. The coastal scene is artwork. Move a stick and let it center to select a controller. The white scales show forward and lift input, the pink ring shows left stick movement, and the horizontal pointer shows turn input. Try the buttons with the drone off. This screen opens no sockets until you tap **Connect**.
+2. **View the camera.** Close the vendor app, join the drone Wi-Fi and tap **Connect**. The practice scene disappears. Camera mode sends the startup request and any requested lens switches. No motor controls go out. The display includes the decoded image dimensions, incoming frames per second and time since the most recent complete image reached the app. This age does not measure camera latency.
+3. **Choose a control session.** A live picture and physical gamepad are required. **Enable controls** lets you choose which channel carries lift. B matches the original Liftpad default. C is a second possibility because the reference recordings show a wider range on C and extreme B values in a suspected flip. The flight choice is independent of the bench swap setting. All four sensitivity settings and the dead zone come from **Tune**. Enabling starts a centered stream only.
+4. **Confirm motor state yourself.** After a Land or Stop request, keep clear. If all four motors are visibly stationary, tap **Motors off?** and then **Confirm off**. This resets the controls and does not verify the link. Another takeoff requires a new centered input and Triangle hold. Disconnect between sessions. **Log** can save the last session's outbound commands before leaving the screen. It excludes images.
+
+### DualSense in Flight mode
+
+| Input | Function |
+| --- | --- |
+| Left stick | Strafe and move forward or back |
+| Right stick horizontal | Turn. Right stick vertical is unused. Stick circles never request recovery. |
+| R2 / L2 | Proportional lift / descent. Both together center the lift request. |
+| Hold Triangle | Request takeoff after one second of centered samples. A fresh hold of 680 ms is required. Releasing early cancels it. |
+| Cross | Request landing and center the axes. A tap sends one burst. Hold through it for one extra burst, or tap again to retry. |
+| Circle or red STOP | Immediate emergency request that can cut power in the air. A different controller can also stop the motors. |
+| Hold L1 | Half sensitivity for fine adjustments |
+| R1 | Request a camera switch. The drone supplies no lens ID. |
+| Square | Minimal HUD. The separate Signal lab assigns Square to its selected experiment. |
+| D-pad up / down / right | Fit or fill, rotate 180 degrees, toggle contrast boost |
+| L3 / R3 then left stick | Offline headless example / offline roll preview |
+
+### Camera and interruptions
+
+Flight mode draws the corrected camera frame at its original aspect ratio. Fill crops to the display. Fit shows the entire image. The receiver keeps only the newest complete JPEG waiting to decode. Changing lenses clears partial images, queued frames and decoder state. Frame reception, decoding and controls run independently. A display adjustment cannot restore detail the camera did not capture.
+
+* The controller stream targets 25 updates per second. After a second without fresh analog input the flight axes center, including on devices that stop reporting a steady hold. Move the control again to refresh it.
+* An image ages out after 600 ms. The HUD blanks and the sender centers the axes. Recenter the controls after losing video. If the image expires during the takeoff burst, Liftpad immediately requests landing. During piloting it requests landing after three continuous seconds without fresh video. A delayed control loop can also trigger landing.
+* Back requests landing during a run. On loss of focus, controller, app responsiveness or Wi-Fi, the app tries to send Land over its existing bound socket before closing. An emergency stop takes priority. No automatic six-second cutoff or automatic restart runs in Flight mode. Delivery is impossible to guarantee after a disconnect.
+* **Triggers** and **Bench test** are separate, propeller-free tools with different interruption behavior. Never use their stop routines in flight.
+
+### Signal lab
+
+From camera-only view, **Lab** offers one centered test per connection. Both signals were observed in the stock app. Their names are provisional. With all propellers removed and the aircraft level, choose **Correct** or **Headless**. After a centered input, hold Square at the prompt to request the chosen signal for 25 packets. Circle overrides it. The lab cannot send takeoff, stick movement or a roll. Disconnect after the test and reset the aircraft before using other modes. A local send gives no confirmation of the effect.
+
+## Triggers and bench tools
+
+The following sections document the earlier tools. Their time limits and motor checks apply only to the mode named in each section.
+
+
+### Recovery changes in Triggers (0.10.1)
 
 **Do not use live right stick recovery in previous versions.** Stick movement can start motors even with the takeoff flag clear. The app cannot infer motor state from the command log.
 
@@ -56,7 +101,7 @@ In **Triggers**, try the buttons under **Extra controls** with the drone powered
 
 ![Offline shortcuts and headless mode example](docs/headless.png)
 
-The [e88pilot Android encoder](https://github.com/Volonid/e88pilot/blob/ef6193643df43f785b6c6f99f30c675c9a03d813/e88pilot-android/app/src/main/java/com/e88pilot/app/control/E88Protocol.kt#L27-L58) uses 26 bytes and a second action field. Its calibration bit has the same value as emergency stop on this 14 byte model. The [older e88pilot flag table](https://github.com/Volonid/e88pilot/blob/dea7502fba49a659b8b6ba918e55d6306be16980/backend/protocols/cooingdv_rc_protocol_adapter.py#L54-L67) suggests three more labels. The inspector marks each as tentative. None of these extra flags is sent by Liftpad.
+The [e88pilot Android encoder](https://github.com/Volonid/e88pilot/blob/ef6193643df43f785b6c6f99f30c675c9a03d813/e88pilot-android/app/src/main/java/com/e88pilot/app/control/E88Protocol.kt#L27-L58) uses 26 bytes and a second action field. Its calibration bit has the same value as emergency stop on this 14 byte model. The [older e88pilot flag table](https://github.com/Volonid/e88pilot/blob/dea7502fba49a659b8b6ba918e55d6306be16980/backend/protocols/cooingdv_rc_protocol_adapter.py#L54-L67) suggests three more labels. The inspector marks each as tentative. Triggers never sends these flags. The separate Signal lab can send centered 10 and 80 frames.
 
 | Flag | Possible meaning |
 | --- | --- |
@@ -295,11 +340,19 @@ The offline replay checks row differences on a controlled flat scene to catch ba
 
 The private sample and signing key are excluded from this project. The optional replay test looks for the original `Liftpad-camera.zip` in `LIFTPAD_CAPTURES`. Other captures may have different content and packet counts. The game reference concerns the control layout only.
 
+## Flight tests
+
+`FlightPilotTest` covers packet bytes, a local UDP receiver, center and hold requirements, both axis layouts, land retries, emergency priority, input delays, dropped video, shutdown and the two isolated lab flags. `FlightUiTest` checks controller events, offline startup, camera setup, stale frames, fit and fill, rotation and landscape controls in Robolectric. These tests cannot verify physical motion.
+
 ## Source map
 
 All production Kotlin files are under `app/src/main/java/io/baxtor/liftpad/`.
 
 * `TriggerActivity.kt` separates offline practice and the real motor test.
+* `FlightActivity.kt` and `FlightButton.kt` manage the landscape controls, gamepad and session lifetime.
+* `FlightHud.kt` draws the camera and input overlay. `PracticeScene.kt` provides the offline illustration.
+* `FlightPilot.kt` gates control packets and separates flight from single-signal experiments.
+* `FlightLink.kt` manages the bound sockets, latest-frame decoder and shutdown requests.
 * `PracticeExtras.kt` handles offline button previews.
 * `ControlRecording.kt` reads local PCAPdroid files and summarizes control fields.
 * `TriggerCycle.kt` implements the input gestures, optional time limits and mutually exclusive command encoding.
