@@ -53,7 +53,6 @@ class CameraActivity : Activity() {
     private lateinit var graph: Traffic
     private lateinit var picture: ImageView
     private lateinit var notes: LinearLayout
-    private lateinit var confirm: CheckBox
     private lateinit var monitor: LiveMonitor
     private lateinit var liveButton: Button
     private lateinit var rotateButton: Button
@@ -174,15 +173,6 @@ class CameraActivity : Activity() {
         notes.addView(label("Disconnect the battery and remove all four propellers. Keep the original remote off.",14,amber),fill())
         notes.gap(10)
         notes.addView(label("Close RCFPVPro and PCAPdroid. Aim the camera at a blank wall. Power on the drone and join its Wi-Fi. Keep clear of the motors."),fill())
-        notes.gap(6)
-        confirm = CheckBox(this).apply {
-            text = "All propellers are off and the drone is on a level surface."
-            textSize = 14f
-            setTextColor(light)
-            minHeight = dp(52)
-            setOnCheckedChangeListener { _, _ -> render() }
-        }
-        notes.addView(confirm,fill())
         body.addView(notes,fill())
         body.gap(12)
         message = label("",14,amber)
@@ -200,11 +190,11 @@ class CameraActivity : Activity() {
             when {
                 probe != null -> probe?.stop()
                 result != null -> chooseFile()
-                confirm.isChecked && hasWindowFocus() -> begin(false)
+                hasWindowFocus() -> begin(false)
             }
         }
         liveButton = button {
-            if (confirm.isChecked && hasWindowFocus()) begin(true)
+            if (hasWindowFocus()) begin(true)
         }.apply {
             background = box(mint,13)
             setTextColor(bg)
@@ -232,7 +222,7 @@ class CameraActivity : Activity() {
     }
 
     private fun begin(live: Boolean) {
-        if (probe != null || result != null || saving || !confirm.isChecked) return
+        if (probe != null || result != null || saving) return
         saved = false
         message.text = ""
         val session = CameraProbe(live)
@@ -265,7 +255,6 @@ class CameraActivity : Activity() {
                 else -> ""
             }
         }
-        confirm.isChecked = false
         render()
     }
 
@@ -294,7 +283,7 @@ class CameraActivity : Activity() {
         if (!live) monitor.clear()
         heading.text = if (live) "Live view" else "Camera check"
         liveButton.visibility = if (running || ready) View.GONE else View.VISIBLE
-        liveButton.isEnabled = !saving && !running && !ready && confirm.isChecked
+        liveButton.isEnabled = !saving && !running && !ready
         liveButton.alpha = if (liveButton.isEnabled) 1f else .43f
         secondary.visibility = if (live) View.GONE else View.VISIBLE
         rotateButton.visibility = if (live) View.VISIBLE else View.GONE
@@ -349,7 +338,7 @@ class CameraActivity : Activity() {
             ready -> mint
             else -> edge
         },13)
-        primary.isEnabled = !saving && (running || ready || confirm.isChecked)
+        primary.isEnabled = !saving
         primary.alpha = if (primary.isEnabled) 1f else .43f
         secondary.text = if (ready) "Clear" else "Back"
         secondary.isEnabled = !running && !saving
@@ -377,7 +366,6 @@ class CameraActivity : Activity() {
         result = null
         saved = false
         message.text = ""
-        confirm.isChecked = false
         render()
     }
 

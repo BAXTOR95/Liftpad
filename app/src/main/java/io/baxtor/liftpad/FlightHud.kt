@@ -20,7 +20,10 @@ internal data class HudData(
     val fill: Boolean = true,
     val invert: Boolean = false,
     val boost: Boolean = false,
-    val message: String = ""
+    val message: String = "",
+    val rightX: Float = 0f,
+    val rightUp: Float = 0f,
+    val layout: FlightLayout = FlightLayout.GAME
 )
 
 /** No flight telemetry is inferred from the controls. The ladders are stick and
@@ -121,6 +124,37 @@ internal class FlightHud(context: Context): View(context) {
         p.shader=null
     }
 
+    /** Show received right-stick travel even during a stop. Only the numeric
+     * readout is taken from the packet builder. It never implies reception. */
+    private fun stickScope(c:Canvas,x:Float,y:Float,span:Float,direct:Boolean) {
+        val radius=min(65*d,span*.73f)
+        val accent=if (direct) mint else muted
+        c.drawCircle(x,y,radius,ink(0x89081727.toInt()))
+        c.drawCircle(x,y,radius,ink(0xc1e9f6ff.toInt(),1.3f))
+        c.drawCircle(x,y,radius*.5f,ink(0x50638198,1f))
+        c.save()
+        repeat(24) { i ->
+            val bold=i%6==0
+            c.drawLine(x,y-radius,x,y-radius+(if(bold) 10 else 4)*d,
+                ink(if(bold) accent else 0x9895aec8.toInt(),if(bold) 2.2f else 1f))
+            c.rotate(15f,x,y)
+        }
+        c.restore()
+        val scale=radius/max(1f,hypot(data.rightX,data.rightUp))
+        val cx=x+data.rightX*scale
+        val cy=y-data.rightUp*scale
+        c.drawLine(x,y,cx,cy,ink(accent,1.8f))
+        c.drawCircle(x,y,2*d,ink(white))
+        c.drawCircle(cx,cy,12*d,ink(0xc7050f1a.toInt(),5f))
+        c.drawCircle(cx,cy,12*d,ink(if(direct) pink else muted,2.6f))
+        val axes=data.status.axes
+        val label=if (direct) "A "+axes.a.toString().padStart(3,'0')+
+                "   /   C "+axes.c.toString().padStart(3,'0') else "INPUT ONLY"
+        val ty=y+radius+22*d
+        tag(c,x,ty,if(direct) 145f else 102f,22f)
+        text(c,label,x,ty,11f,accent,true)
+    }
+
     override fun onDraw(c: Canvas) {
         val w=width.toFloat()
         val h=height.toFloat()
@@ -131,6 +165,10 @@ internal class FlightHud(context: Context): View(context) {
         val live=info.view==FlightView.VIDEO
         val demo=info.view==FlightView.OFFLINE
         val stage=state.stage
+        val direct=stage==FlightStage.DIRECT
+        val preview=(stage==FlightStage.CENTER || stage==FlightStage.READY) &&
+            max(abs(info.rightX),abs(info.rightUp))>=.10f
+        val scope=direct || (state.experiment==null && (stage.emergency || stage.landing || preview))
         val active=stage.airbornePossible || stage.emergency
         val accent=when {
             stage.emergency -> 0xffff897d.toInt()
@@ -139,21 +177,24 @@ internal class FlightHud(context: Context): View(context) {
             else -> mint
         }
         renderImage(c,w,h)
-        val clock=if(active && info.seconds>=0)
+        val clock=if(active && info.seconds>=0 && !stage.emergency && !stage.landing)
             "   "+(info.seconds/60).toString().padStart(2,'0')+":"+(info.seconds%60).toString().padStart(2,'0') else ""
         val label=when {
             info.view==FlightView.CLOSING -> "CLOSING LINK"
             demo && !active -> "PRACTICE   /   OFFLINE"
             demo -> "SIM   /   "+when {
+                direct -> "RIGHT STICK"
                 stage.emergency -> "STOP"
                 stage.landing -> "LAND"
+                info.layout==FlightLayout.RC -> "RC"
                 else -> "PILOT"
             }
+            direct -> "RIGHT STICK LIVE"
             stage.emergency -> "STOP REQUESTED"
             stage.landing -> "LAND REQUESTED"
             state.experiment!=null -> "BENCH   /   "+state.experiment.shortName.uppercase()
             stage==FlightStage.LAUNCH -> "TAKEOFF REQUEST"
-            stage==FlightStage.PILOT -> "PILOT INPUT"
+            stage==FlightStage.PILOT -> if (info.layout==FlightLayout.RC) "RC INPUT" else "PILOT INPUT"
             stage==FlightStage.READY || stage==FlightStage.HOLD -> "STANDBY"
             stage==FlightStage.CENTER -> "CENTER CONTROLS"
             info.view==FlightView.WAIT -> "CONNECTING"
@@ -172,7 +213,9 @@ internal class FlightHud(context: Context): View(context) {
         }
         val span=min(h*.28f, h*.5f-91*d).coerceAtLeast(43*d)
         val stride=min(w*.169f,h*.374f)
-        if (demo || live) {
+        if ((demo || live) && scope) {
+            stickScope(c,x,y-16*d,span,direct)
+        } else if (demo || live) {
             tape(c,x-stride,y,span,1,"MOVE",info.input.forward,pink)
             tape(c,x+stride,y,span,-1,"LIFT",info.input.lift,mint)
             p.strokeCap=Paint.Cap.ROUND

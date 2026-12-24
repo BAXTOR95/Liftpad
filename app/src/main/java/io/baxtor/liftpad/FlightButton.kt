@@ -12,7 +12,7 @@ import kotlin.math.roundToInt
 /** Vector icons keep the cockpit independent of manufacturer-specific button fonts. */
 internal class FlightButton(context:Context, val glyph:Glyph, name:String, label:String="", base:Int=0xc4101a2b.toInt(),
                            color:Int=Color.WHITE, private val scale:Float):Button(context) {
-    enum class Glyph { BACK, LINK, GUIDE, CONNECT, SCREEN, LENS, ROTATE, LIGHT, HUD, CROSS, STOP, CHECK, SAVE }
+    enum class Glyph { BACK, LINK, GUIDE, CONNECT, SCREEN, LENS, ROTATE, LIGHT, HUD, CROSS, STOP, STICK, SAVE }
     private val ink=Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style=Paint.Style.STROKE
         strokeCap=Paint.Cap.ROUND
@@ -101,7 +101,10 @@ internal class FlightButton(context:Context, val glyph:Glyph, name:String, label
             }
             Glyph.CROSS -> { line(-5f,-5f,5f,5f); line(5f,-5f,-5f,5f) }
             Glyph.STOP -> c.drawCircle(0f,0f,6.5f,p)
-            Glyph.CHECK -> { line(-7f,0f,-2f,5f); line(-2f,5f,7f,-5f) }
+            Glyph.STICK -> {
+                c.drawCircle(0f,0f,8.4f,p)
+                c.drawCircle(1.5f,-1.5f,3.4f,p)
+            }
             Glyph.SAVE -> {
                 line(0f,-8f,0f,3f)
                 line(-4f,-1f,0f,3f); line(0f,3f,4f,-1f)

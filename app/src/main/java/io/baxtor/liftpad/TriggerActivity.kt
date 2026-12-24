@@ -270,7 +270,7 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
         }
         body.addView(monitor,fill(230))
         body.gap(12)
-        body.addView(label("Motor testing only. Remove all propellers with the battery disconnected. Keep clear of the motors. Never fly with this build.",14,amber),fill())
+        body.addView(label("Motor testing only. Remove all propellers with the battery disconnected. Keep clear of the motors. Use Flight mode for live sticks.",14,amber),fill())
         scroll.addView(body,ViewGroup.LayoutParams(-1,-2))
         root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
         val actions = stack(true).apply { setPadding(dp(16),dp(8),dp(16),dp(12)) }
@@ -387,25 +387,26 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
     private fun confirmTest() {
         if (!canStart() || !hasWindowFocus()) return
         val choose = stack().apply { setPadding(dp(22),dp(12),dp(22),dp(8)) }
-        choose.addView(label("Triangle can start motors. Hold Cross for two landing bursts. Use Circle if motors keep turning. Manual runs have no timer. After Circle, stick movement stays on this phone.",15,amber),fill())
+        choose.addView(label("Remove all four propellers with power disconnected. Use a level bench and keep clear. Triangle can spin the motors.",15,amber),fill())
         choose.gap()
-        choose.addView(label("Close RCFPVPro and PCAPdroid. Keep the remote off. Use a level bench and stay clear of the motors. Cancel with Circle if the light blinks rapidly or you’re unsure.",14),fill())
-        fun check(s: String) = CheckBox(this).apply {
-            text = s; setTextColor(light); textSize = 14f; minHeight = dp(58)
+        choose.addView(label("Join the drone Wi-Fi. Close RCFPVPro and PCAPdroid. Keep the remote off. Use Flight mode for live right stick control.",14),fill())
+        fun option(s: String) = Switch(this).apply {
+            text = s
+            setTextColor(light)
+            textSize = 14f
+            minHeight = dp(58)
+            switchPadding = dp(12)
             choose.addView(this,fill())
         }
         choose.gap()
-        val props = check("I removed all four propellers with the battery disconnected.")
-        val clear = check("I am on the drone’s Wi-Fi and can safely disconnect power.")
-        choose.gap()
-        val timed = check("Optional timed test. Land at 6 s or on Cross. Stop 5 s after landing is requested unless I confirm.")
-        val auto = check("Optional e88pilot reconnect. Send three startup packets once, 1.7 s after the last manual stop packet. Keep sticks centered.")
+        val timed = option("Optional timed test. Land by 6 s. Stop 5 s later unless confirmed.")
+        val auto = option("Optional e88pilot reconnect. Repeat startup 1.7 s after a manual stop.")
         val selectedId = id
         val dialog = AlertDialog.Builder(this).setTitle("Enable a real motor test?")
             .setView(ScrollView(this).apply { addView(choose) })
             .setNegativeButton("Cancel",null)
             .setPositiveButton("Enable manual test") { _,_ ->
-                if (props.isChecked && clear.isChecked && canStart() && selectedId == id) {
+                if (canStart() && selectedId == id) {
                     val mode = if (timed.isChecked) CycleMode.TIMED else CycleMode.MANUAL
                     val reconnectAfterStop = auto.isChecked && mode == CycleMode.MANUAL
                     pending = true
@@ -417,14 +418,11 @@ class TriggerActivity : Activity(), InputManager.InputDeviceListener {
                 }
             }.show()
         val yes = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-        yes.isEnabled = false
+        yes.isEnabled = canStart()
         timed.setOnCheckedChangeListener { _,checked ->
             if (checked) auto.isChecked = false
             auto.isEnabled = !checked
             yes.text = if (checked) "Enable timed test" else "Enable manual test"
-        }
-        for (c in listOf(props,clear)) c.setOnCheckedChangeListener { _,_ ->
-            yes.isEnabled = props.isChecked && clear.isChecked && canStart()
         }
     }
 

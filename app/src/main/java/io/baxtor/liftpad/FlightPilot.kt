@@ -1,5 +1,8 @@
 package io.baxtor.liftpad
 
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
 /** Two *centered* candidates present in the stock app's 14-byte captures.
  * A bench flag session cannot transition to piloting or send any stick movement. */
 internal enum class BenchFlag(val bit: Int, val shortName: String) {
@@ -9,13 +12,14 @@ internal enum class BenchFlag(val bit: Int, val shortName: String) {
 
 /** These are transmitter states. No transition is an acknowledgement by the aircraft. */
 internal enum class FlightStage {
-    VIEW, CENTER, READY, HOLD, LAUNCH, PILOT, LAND, CHECK, CUT, STOPPED, PROBE, REVIEW;
+    VIEW, CENTER, READY, DIRECT, HOLD, LAUNCH, PILOT, LAND, CHECK, CUT, STOPPED, PROBE, REVIEW;
 
-    val inControl get() = this == LAUNCH || this == PILOT
+    val inControl get() = this == LAUNCH || this == PILOT || this == DIRECT
     val landing get() = this == LAND || this == CHECK
     val emergency get() = this == CUT || this == STOPPED
     val airbornePossible get() = inControl || landing
     val canConfirm get() = this == CHECK || this == STOPPED
+    val canSelectStick get() = canConfirm || this == READY
     val allowLens get() = this == VIEW || this == CENTER || this == READY || this == PILOT
 }
 
@@ -41,7 +45,10 @@ internal data class FlightStatus(
             else -> MotorCommand.NONE
         }
         check(action == expected)
-        check(axes == Channels() || stage == FlightStage.PILOT)
+        if (stage == FlightStage.DIRECT) {
+            check(experiment == null && axes.b == 128 && axes.d == 128)
+            check(axes.a in 86..170 && axes.c in 1..255)
+        } else check(axes == Channels() || stage == FlightStage.PILOT)
         if (experiment != null) {
             check(axes == Channels() && (action == MotorCommand.NONE || action == MotorCommand.STOP))
             if (stage == FlightStage.PROBE) return Wire.frame(Channels()).apply {
@@ -57,15 +64,39 @@ internal data class FlightStatus(
 internal fun Pad.validAxes() = listOf(leftX,leftY,rightX,rightY).all { it in -1f..1f } &&
     l2 in 0f..1f && r2 in 0f..1f
 
-internal fun flightMix(input: Pad, tune: Tuning, precision: Boolean): Motion {
+internal enum class FlightLayout(val title: String) { GAME("Game"), RC("RC") }
+
+internal fun flightMix(input: Pad, tune: Tuning, precision: Boolean,
+                       layout: FlightLayout = FlightLayout.GAME): Motion {
     if (!input.validAxes()) return Motion()
-    val p = if (input.l2 > .05f && input.r2 > .05f) input.copy(l2=0f,r2=0f) else input
+    val p = when (layout) {
+        FlightLayout.GAME -> if (input.l2 > .05f && input.r2 > .05f) input.copy(l2=0f,r2=0f) else input
+        FlightLayout.RC -> {
+            // Stick layout from the vendor UI. Never sum two lift sources.
+            val y = -input.leftY
+            val lift = when {
+                input.l2 > .05f && input.r2 > .05f -> 0f
+                input.l2 > .05f || input.r2 > .05f -> input.r2-input.l2
+                abs(y) <= tune.dead.coerceIn(0,30)/100f -> 0f
+                else -> y
+            }
+            Pad(input.rightX,input.rightY,input.leftX,0f,(-lift).coerceAtLeast(0f),lift.coerceAtLeast(0f))
+        }
+    }
     val m = Mixer.map(p,tune)
     return if (precision) Motion(m.strafe*.5f,m.forward*.5f,m.turn*.5f,m.lift*.5f) else m
 }
 
-/** One control stream per explicit authorization. The same transitions run without a
- * socket in practice. No stick gesture, delayed handshake or retry can start a run. */
+/** Two fields moved together in both recorded post-stop gestures. No physical
+ * channel designation is assumed here. Movement alone may start a motor. */
+internal fun directStick(p: Pad): Channels {
+    if (!p.validAxes() || maxOf(abs(p.rightX),abs(p.rightY)) < .10f) return Channels()
+    fun sample(v: Float, width: Int) = if (abs(v)<.04f) 128 else 128+(width*v).roundToInt()
+    return Channels(a=sample(p.rightX,42),c=sample(-p.rightY,127))
+}
+
+/** Explicit user input selects each source of movement. No recorded sequence,
+ * automatic rearm, startup request or generated takeoff is part of direct mode. */
 internal class FlightPilot {
     companion object {
         const val HOLD_MS = 680L
@@ -83,6 +114,10 @@ internal class FlightPilot {
         private set
     private var stage = FlightStage.VIEW
     private var tuning = Tuning()
+    private var layout = FlightLayout.GAME
+    private var directAt = -1L
+    private var holdOrigin = FlightStage.CENTER
+    private var lastVideo = false
     private var pad = Pad()
     private var lastAxis = -1L
     private var pressedAt = -1L
@@ -103,9 +138,11 @@ internal class FlightPilot {
     @Volatile var experiment: BenchFlag? = null
         private set
 
-    @Synchronized fun enable(config: Tuning, trial: BenchFlag? = null) {
+    @Synchronized fun enable(config: Tuning, trial: BenchFlag? = null,
+                             mapping: FlightLayout = FlightLayout.GAME) {
         check(!enabled)
         tuning = config
+        layout = mapping
         experiment = trial
         stage = FlightStage.CENTER
         enabled = true
@@ -128,9 +165,25 @@ internal class FlightPilot {
 
     @Synchronized fun fine(on: Boolean) { precision = on }
 
+    /** New click only. A stick already displaced when the stop arrived cannot
+     * escape the latch, even if Android delivers that motion after the click. */
+    @Synchronized fun selectStick(now: Long): Boolean {
+        if (!enabled || experiment != null || !stage.canSelectStick || stage != status.stage ||
+            !lastVideo || now-lastTick !in 0L..160L || lastAxis < 0 || needCenter ||
+            !pad.axesCentered() || holding || crossDown || retry || remaining != 0) return false
+        directAt = now
+        stage = FlightStage.DIRECT
+        start = -1
+        note = ""
+        return true
+    }
+
     private fun cancelHold() {
         pressedAt = -1L
-        if (stage == FlightStage.HOLD) stage = FlightStage.CENTER
+        if (stage == FlightStage.HOLD) {
+            stage = holdOrigin
+            if (stage == FlightStage.DIRECT && !pad.axesCentered()) needCenter = true
+        }
         if (stage == FlightStage.CENTER || stage == FlightStage.READY) {
             neutralTicks = 0
             stage = FlightStage.CENTER
@@ -148,8 +201,10 @@ internal class FlightPilot {
         }
         if (holding) return
         holding = true
-        if (stage != FlightStage.READY || crossDown || !pad.axesCentered() || lastAxis < 0 || needCenter ||
+        if ((stage != FlightStage.READY && stage != FlightStage.DIRECT && stage != FlightStage.CHECK) ||
+            crossDown || retry || !lastVideo || !pad.axesCentered() || lastAxis < 0 || needCenter ||
             now < lastTick - 140L || now - lastTick > 160L) return
+        holdOrigin = if (stage == FlightStage.READY) FlightStage.CENTER else stage
         pressedAt = now
         stage = FlightStage.HOLD
     }
@@ -173,6 +228,7 @@ internal class FlightPilot {
     }
 
     @Synchronized fun land(reason: String = "Land requested") {
+        if (stage == FlightStage.HOLD) cancelHold()
         when {
             stage.inControl -> beginLand(reason)
             stage == FlightStage.LAND -> retry = true
@@ -207,7 +263,7 @@ internal class FlightPilot {
 
     @Synchronized fun closingCommand(): MotorCommand = when {
         stage.emergency || stage == FlightStage.PROBE -> MotorCommand.STOP
-        stage.airbornePossible -> MotorCommand.LAND
+        stage.airbornePossible || (stage == FlightStage.HOLD && holdOrigin.airbornePossible) -> MotorCommand.LAND
         else -> MotorCommand.NONE
     }
 
@@ -216,11 +272,13 @@ internal class FlightPilot {
         if (!enabled) return status
         val skipped = lastTick >= 0 && now - lastTick !in 0L..200L
         lastTick = now
+        lastVideo = hasVideo
         if (!hasVideo) {
             if (linkLost < 0L) linkLost = now
             cancelHold()
             if (stage.inControl && !pad.axesCentered()) needCenter = true
-            if (stage == FlightStage.LAUNCH || (stage.inControl && now-linkLost >= LOSS_MS))
+            if (stage == FlightStage.LAUNCH || stage == FlightStage.DIRECT ||
+                (stage.inControl && now-linkLost >= LOSS_MS))
                 beginLand("Video lost · Land requested")
         } else linkLost = -1L
         if (skipped) {
@@ -266,8 +324,12 @@ internal class FlightPilot {
         }
         if (remaining > 0) remaining--
         val expired = now-lastAxis !in 0L until AXIS_MS || lastAxis < 0
-        val axes = if (stage == FlightStage.PILOT && !expired && !needCenter && hasVideo)
-            flightMix(pad,tuning,precision).encode(tuning.swapVertical) else Channels()
+        val axes = when {
+            expired || needCenter || !hasVideo -> Channels()
+            stage == FlightStage.DIRECT && lastAxis > directAt -> directStick(pad)
+            stage == FlightStage.PILOT -> flightMix(pad,tuning,precision,layout).encode(tuning.swapVertical)
+            else -> Channels()
+        }
         val progress = when (stage) {
             FlightStage.HOLD -> (now-pressedAt).toFloat()/HOLD_MS
             FlightStage.CENTER -> neutralTicks.toFloat()/CENTER_TICKS
@@ -276,6 +338,7 @@ internal class FlightPilot {
             else -> 0f
         }
         return FlightStatus(stage,axes,command,progress.coerceIn(0f,1f),start,launchCount,landCount,
-            note,precision,stage == FlightStage.PILOT && expired && !pad.axesCentered(),experiment).also { status = it }
+            note,precision,(stage == FlightStage.PILOT || stage == FlightStage.DIRECT) &&
+                (expired || needCenter) && !pad.axesCentered(),experiment).also { status = it }
     }
 }

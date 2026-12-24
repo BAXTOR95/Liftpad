@@ -130,20 +130,12 @@ class FlightUiTest {
         button(FlightButton.Glyph.LIGHT).performClick()
         waitFor()
         assertTrue(hud.data.boost)
-        val enable=nodes(root).single { it.contentDescription=="Set up flight controls" }
+        val enable=nodes(root).single { it.contentDescription=="Enable flight controls" }
+        assertTrue(enable.isEnabled)
         enable.performClick()
-        val dialog=ShadowAlertDialog.getLatestAlertDialog()
-        val options=nodes(dialog.window!!.decorView)
-        val ok=dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-        assertFalse(ok.isEnabled)
-        options.filterIsInstance<CheckBox>().single().performClick()
-        assertFalse(ok.isEnabled)
-        options.filterIsInstance<RadioButton>().last().performClick()
-        assertTrue(ok.isEnabled)
-        ok.performClick()
+        assertTrue(nodes(root).none { it is CheckBox })
         waitFor()
         assertTrue(pilot.enabled)
-        pilot.axes(Pad(),ts)
         repeat(25) { pilot.tick(ts+it*40,true) }
         pilot.triangle(true,ts+1000)
         repeat(43) { pilot.tick(ts+1000+it*40,true) }
@@ -155,6 +147,162 @@ class FlightUiTest {
         assertEquals(FlightView.LOST,hud.data.view)
         a.onInputDeviceRemoved(35)
         assertTrue(session.closing)
+        life.pause().stop().destroy()
+    }
+
+    @Test fun settingsAreOptionalAndRemembered() {
+        val life=Robolectric.buildActivity(FlightActivity::class.java).setup()
+        life.windowFocusChanged(true)
+        val a=life.get()
+        val root=a.window.decorView
+        waitFor()
+        nodes(root).first { it.contentDescription=="Flight controls" }.performClick()
+        val dialog=ShadowAlertDialog.getLatestAlertDialog()
+        val options=nodes(dialog.window!!.decorView)
+        assertTrue(options.none { it is CheckBox })
+        val choices=options.filterIsInstance<RadioButton>()
+        assertEquals(4,choices.size)
+        choices[1].performClick()
+        choices[3].performClick()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        waitFor()
+        val prefs=a.getSharedPreferences("flight",0)
+        assertTrue(prefs.getBoolean("rc",false))
+        assertTrue(prefs.getBoolean("heightC",false))
+        val hud=nodes(root).filterIsInstance<FlightHud>().single()
+        assertEquals(FlightLayout.RC,hud.data.layout)
+        life.pause().stop().destroy()
+    }
+
+    @Test fun gamepadRecoveryFromEmergencyWithNoConfirmationsOrHeldCommands() {
+        val life=Robolectric.buildActivity(FlightActivity::class.java).setup()
+        life.windowFocusChanged(true)
+        val a=life.get()
+        val root=a.window.decorView
+        val hud=nodes(root).filterIsInstance<FlightHud>().single()
+        val pilot=FlightPilot()
+        val session=FlightLink(a,pilot) { _,_ -> fail("No network access expected") }
+        fun set(field:String,value:Any) { a.javaClass.getDeclaredField(field).apply {isAccessible=true}.set(a,value) }
+        set("padId",35)
+        set("pilot",pilot)
+        set("link",session)
+        val picture=PracticeScene.draw()
+        fun now()=SystemClock.elapsedRealtime()
+        fun publish() {
+            val t=now()
+            session.feed.publish(FlightFeed.Frame(0,t,byteArrayOf()),Picture(picture,t),t)
+        }
+        fun step(n:Int=1) {
+            repeat(n) {
+                publish()
+                pilot.tick(now(),true)
+                waitFor(40)
+            }
+        }
+        fun key(k:Int,down:Boolean=true) {
+            val ts=SystemClock.uptimeMillis()
+            a.dispatchKeyEvent(KeyEvent(ts,ts,if (down) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP,
+                k,0,0,35,0,0,InputDevice.SOURCE_GAMEPAD))
+        }
+        fun right(x:Float=0f,y:Float=0f) {
+            val pos=MotionEvent.PointerCoords().apply {
+                setAxisValue(MotionEvent.AXIS_RX,x)
+                setAxisValue(MotionEvent.AXIS_RY,y)
+            }
+            val ts=SystemClock.uptimeMillis()
+            val e=MotionEvent.obtain(ts,ts,MotionEvent.ACTION_MOVE,1,
+                arrayOf(MotionEvent.PointerProperties().apply {id=0}),arrayOf(pos),
+                0,0,1f,1f,35,0,InputDevice.SOURCE_JOYSTICK,0)
+            a.dispatchGenericMotionEvent(e)
+            e.recycle()
+        }
+        fun button(label:String)=nodes(root).filterIsInstance<FlightButton>().single { it.isShown && it.text==label }
+        step(3)
+        button("Enable controls").performClick()
+        step(26)
+        assertEquals(FlightStage.READY,pilot.status.stage)
+        val circle=KeyEvent.KEYCODE_BUTTON_B
+        val r3=KeyEvent.KEYCODE_BUTTON_THUMBR
+        key(circle)
+        step(26)
+        key(r3)
+        key(r3,false)
+        step()
+        assertEquals(FlightStage.STOPPED,pilot.status.stage)
+        key(circle,false)
+        right(.75f,-1f)
+        step(2)
+        assertEquals(.75f,hud.data.rightX,0f)
+        assertEquals(1f,hud.data.rightUp,0f)
+        assertEquals(Channels(),hud.data.status.axes)
+        key(r3)
+        key(r3,false)
+        step()
+        assertEquals(FlightStage.STOPPED,pilot.status.stage)
+        right()
+        step()
+        key(r3)
+        key(r3,false)
+        step()
+        assertEquals(FlightStage.DIRECT,pilot.status.stage)
+        right(1f,-1f)
+        step()
+        assertEquals(Channels(a=170,c=255),pilot.status.axes)
+        assertEquals(0,pilot.status.requests)
+        assertTrue(button("STOP").isEnabled)
+        button("STOP").performClick()
+        step()
+        assertEquals(MotorCommand.STOP,pilot.status.action)
+        right()
+        step(25)
+        button("R3  Live stick").performClick()
+        step()
+        right(-1f,1f)
+        step()
+        assertEquals(Channels(a=86,c=1),pilot.status.axes)
+        button("Land").performClick()
+        right()
+        step(26)
+        assertEquals(FlightStage.CHECK,pilot.status.stage)
+        button("End").performClick()
+        assertTrue(session.closing)
+        assertEquals(MotorCommand.NONE,pilot.closingCommand())
+        life.pause().stop().destroy()
+    }
+
+    @Test
+    @Config(qualifiers="w640dp-h320dp-land-mdpi")
+    fun directStickPracticeFitsNarrowScreen() {
+        val life=Robolectric.buildActivity(FlightActivity::class.java).setup()
+        life.windowFocusChanged(true)
+        val a=life.get()
+        val root=a.window.decorView
+        val pilot=a.javaClass.getDeclaredField("pilot").apply { isAccessible=true }.get(a) as FlightPilot
+        fun now()=SystemClock.elapsedRealtime()
+        val hud=nodes(root).filterIsInstance<FlightHud>().single()
+        a.javaClass.getDeclaredField("padId").apply { isAccessible=true }.set(a,35)
+        val axes=a.javaClass.getDeclaredMethod("axes",Pad::class.java,Long::class.javaPrimitiveType).apply { isAccessible=true }
+        axes.invoke(a,Pad(),now())
+        waitFor(1800)
+        pilot.stop()
+        waitFor(1750)
+        fun checkButtons() {
+            val rects=nodes(root).filterIsInstance<FlightButton>().filter { it.isShown }.map {
+                val r=Rect()
+                assertTrue(it.getGlobalVisibleRect(r))
+                assertEquals(it.width,r.width())
+                r
+            }
+            for (i in rects.indices) for(j in 0 until i) assertFalse(Rect.intersects(rects[i],rects[j]))
+        }
+        checkButtons()
+        assertTrue(pilot.selectStick(now()))
+        waitFor()
+        axes.invoke(a,Pad(rightX=.65f,rightY=-.56f),now())
+        waitFor()
+        assertEquals(FlightStage.DIRECT,hud.data.status.stage)
+        checkButtons()
+        shot(root,"flight-stick")
         life.pause().stop().destroy()
     }
 

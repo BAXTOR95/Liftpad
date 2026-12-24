@@ -320,7 +320,7 @@ class MainActivity : Activity(), InputManager.InputDeviceListener {
             body.addView(bar, fill(42))
             bar
         }
-        val swap = CheckBox(this).apply {
+        val swap = Switch(this).apply {
             text = "Swap the height and forward channels"
             isChecked = tuning.swapVertical
         }
@@ -349,19 +349,17 @@ class MainActivity : Activity(), InputManager.InputDeviceListener {
         body.gap()
         body.addView(text("This sends real UDP packets for up to 30 seconds. It cannot land or cut motor power. Disconnect the battery after the test.", 14, amber))
         body.gap()
-        val confirm = CheckBox(this).apply { text = "All propellers are removed and the drone is on the bench." }
-        val axes = CheckBox(this).apply {
+        val axes = Switch(this).apply {
             text = "Allow limited stick output with R1"
             isEnabled = padId != null && raw.centered()
         }
-        body.addView(confirm, fill())
         body.addView(axes, fill())
-        body.addView(text(if (axes.isEnabled) "Leave unchecked for the first test. The app will send only centered controls after the handshake."
+        body.addView(text(if (axes.isEnabled) "Leave off for the first test. The app will send only centered controls after the handshake."
             else "For a stick test, first move and release a paired controller in Preview.", 13, muted))
-        val dialog = AlertDialog.Builder(this).setTitle("Bench test only").setView(scroll(body))
+        AlertDialog.Builder(this).setTitle("Bench test · Propellers off").setView(scroll(body))
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Start test") { _, _ ->
-                if (confirm.isChecked && visible && link == null) {
+                if (visible && link == null) {
                     val limited = axes.isChecked && padId != null && raw.centered()
                     // Wait until the dialog window has closed and focus is back.
                     val token = ++startToken
@@ -372,9 +370,6 @@ class MainActivity : Activity(), InputManager.InputDeviceListener {
                     }, 180L)
                 }
             }.show()
-        val go = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-        go.isEnabled = false
-        confirm.setOnCheckedChangeListener { _, checked -> go.isEnabled = checked }
     }
 
     private fun beginBench(axes: Boolean) {

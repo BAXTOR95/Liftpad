@@ -1,4 +1,4 @@
-# Liftpad Lab 0.11.0
+# Liftpad Lab 0.12.0
 
 Liftpad Lab connects a DualSense controller to an Android phone and a WiFiUFO camera drone. **Flight mode** opens in landscape with offline practice, a camera viewer and optional real four-axis control.
 
@@ -10,33 +10,47 @@ The private APK updates the existing Lab installation with the same app ID (`io.
 
 ## Flight mode
 
-1. **Practice offline.** Open **Flight mode** from the home screen. The coastal scene is artwork. Move a stick and let it center to select a controller. The white scales show forward and lift input, the pink ring shows left stick movement, and the horizontal pointer shows turn input. Try the buttons with the drone off. This screen opens no sockets until you tap **Connect**.
-2. **View the camera.** Close the vendor app, join the drone Wi-Fi and tap **Connect**. The practice scene disappears. Camera mode sends the startup request and any requested lens switches. No motor controls go out. The display includes the decoded image dimensions, incoming frames per second and time since the most recent complete image reached the app. This age does not measure camera latency.
-3. **Choose a control session.** A live picture and physical gamepad are required. **Enable controls** lets you choose which channel carries lift. B matches the original Liftpad default. C is a second possibility because the reference recordings show a wider range on C and extreme B values in a suspected flip. The flight choice is independent of the bench swap setting. All four sensitivity settings and the dead zone come from **Tune**. Enabling starts a centered stream only.
-4. **Confirm motor state yourself.** After a Land or Stop request, keep clear. If all four motors are visibly stationary, tap **Motors off?** and then **Confirm off**. This resets the controls and does not verify the link. Another takeoff requires a new centered input and Triangle hold. Disconnect between sessions. **Log** can save the last session's outbound commands before leaving the screen. It excludes images.
+Flight mode has **no setup form, checkboxes or repeated motor confirmations**. Start offline with the drone powered off. Move a stick and let it center to practice. The coastal scene is artwork. No network sockets open until you tap **Connect**.
+
+1. **Controls** is optional. It remembers your Game or RC layout and Lift B or C. Existing Flight preferences carry over. The first default follows Tune, normally Game with lift on B. The other vertical channel moves forward and back. Both assignments are unverified. Tune sets the four flight sensitivities and dead zone.
+2. **Connect** starts the camera only. Join the drone Wi-Fi with the stock app closed and transmitter off. The HUD shows the incoming image size, frame rate and age of the latest frame in the app. This age excludes camera and transmission delays.
+3. **Enable controls** starts a centered stream on the selected controller. If needed, move a stick to select the gamepad and center it. A live picture is required. The camera and controller stay connected after a Land or Stop request.
+4. **End** closes the session after a completed Land or Stop, with controls released and all motors visibly stationary. A normal end sends no additional emergency command. Tap **Log** to save your last session's local commands before leaving. Logs exclude images.
+
+### Right stick before takeoff and after Circle
+
+Previous movement after a stop started the motors even though the action byte remained zero. **Treat Live stick as motor control.** Keep the drone grounded while it tips on takeoff. For bench testing disconnect power before removing all propellers. Never hold the drone with its motors running.
+
+* While stopped the circle follows your thumb in gray. **INPUT ONLY** means no deflection is sent. Check that the motors have actually stopped.
+* With controls centered, click **R3** once or tap **Live stick**. No need to hold a button. A new movement on the right stick drives both recorded channels directly. You can repeat movements without another click. The HUD shows the local A and C values. Motor response and recovery cannot be inferred from these values.
+* Direct input maps X to A (86 to 170) and inverted Y to C (1 to 255). B and D stay at 128. This matches the ranges in the recording, independently of flight layout, sensitivity and lift selection. C may operate the throttle. No gesture is synthesized, no handshake is replayed and no takeoff flag is added.
+* Center the stick to return the channels to neutral. Circle interrupts immediately and latches the output back to neutral after its stop burst. Input already held through the stop cannot restart movement. A fresh R3 click or Live stick tap is required to leave emergency stop. Cross remains available during direct control.
+
+![Right stick input in offline practice](docs/flight-stick.png)
 
 ### DualSense in Flight mode
 
 | Input | Function |
 | --- | --- |
-| Left stick | Strafe and move forward or back |
-| Right stick horizontal | Turn. Right stick vertical is unused. Stick circles never request recovery. |
-| R2 / L2 | Proportional lift / descent. Both together center the lift request. |
-| Hold Triangle | Request takeoff after one second of centered samples. A fresh hold of 680 ms is required. Releasing early cancels it. |
-| Cross | Request landing and center the axes. A tap sends one burst. Hold through it for one extra burst, or tap again to retry. |
-| Circle or red STOP | Immediate emergency request that can cut power in the air. A different controller can also stop the motors. |
-| Hold L1 | Half sensitivity for fine adjustments |
+| Hold Triangle | Request takeoff from standby, Live stick or after a completed Land. Center both sticks and release the triggers. A fresh hold of 680 ms is required. |
+| Game layout | Left stick moves, right horizontal turns, R2 requests lift and L2 descent. |
+| RC layout | Right stick moves, left horizontal turns, left vertical requests lift or descent. R2 and L2 override left stick lift. |
+| Both triggers | Center the lift request in either flight layout. |
+| R3 | Select direct right stick before launch or after a completed Land or Stop. Only the right stick drives A and C in this mode. |
+| Cross | Request landing. A tap sends one burst. Hold through it for one extra burst, or tap again to retry. |
+| Circle or red STOP | Immediate emergency request that can cut motor power in the air. A different controller can also stop the motors. |
+| Hold L1 | Half sensitivity in Game or RC flight |
 | R1 | Request a camera switch. The drone supplies no lens ID. |
 | Square | Minimal HUD. The separate Signal lab assigns Square to its selected experiment. |
 | D-pad up / down / right | Fit or fill, rotate 180 degrees, toggle contrast boost |
-| L3 / R3 then left stick | Offline headless example / offline roll preview |
+| L3 / D-pad left then left stick | Offline headless example / offline roll preview |
 
 ### Camera and interruptions
 
 Flight mode draws the corrected camera frame at its original aspect ratio. Fill crops to the display. Fit shows the entire image. The receiver keeps only the newest complete JPEG waiting to decode. Changing lenses clears partial images, queued frames and decoder state. Frame reception, decoding and controls run independently. A display adjustment cannot restore detail the camera did not capture.
 
 * The controller stream targets 25 updates per second. After a second without fresh analog input the flight axes center, including on devices that stop reporting a steady hold. Move the control again to refresh it.
-* An image ages out after 600 ms. The HUD blanks and the sender centers the axes. Recenter the controls after losing video. If the image expires during the takeoff burst, Liftpad immediately requests landing. During piloting it requests landing after three continuous seconds without fresh video. A delayed control loop can also trigger landing.
+* An image ages out after 600 ms. The HUD blanks and the sender centers the axes. Recenter the controls after losing video. If the image expires during direct right stick control or the takeoff burst, Liftpad immediately requests landing. During piloting it requests landing after three continuous seconds without fresh video. A delayed control loop can also trigger landing.
 * Back requests landing during a run. On loss of focus, controller, app responsiveness or Wi-Fi, the app tries to send Land over its existing bound socket before closing. An emergency stop takes priority. No automatic six-second cutoff or automatic restart runs in Flight mode. Delivery is impossible to guarantee after a disconnect.
 * **Triggers** and **Bench test** are separate, propeller-free tools with different interruption behavior. Never use their stop routines in flight.
 
@@ -51,7 +65,7 @@ The following sections document the earlier tools. Their time limits and motor c
 
 ### Recovery changes in Triggers (0.10.1)
 
-**Do not use live right stick recovery in previous versions.** Stick movement can start motors even with the takeoff flag clear. The app cannot infer motor state from the command log.
+**These notes describe the Triggers bench tool only. For live stick control use Flight mode.** Stick movement can start motors even with the takeoff flag clear. The app cannot infer motor state from the command log.
 
 * Live recovery now sends only centered control packets after the emergency burst. A separate sender check rejects off-center commands outside an active run. Circle remains available for another emergency stop.
 * The right stick diagram is for offline practice. The stick check before Triangle stays local. The motor test requires a fresh Triangle hold to send another takeoff command.
@@ -61,7 +75,7 @@ The following sections document the earlier tools. Their time limits and motor c
 
 ## Manual motor test
 
-**Manual is the default.** Leave **Optional timed test** unchecked. With a healthy connection and the app in the foreground, elapsed time alone never requests landing or an emergency stop during a run. Stay with the drone and keep Circle within reach. The app cannot tell whether the motors are spinning.
+**Manual is the default.** Leave **Optional timed test** off. With a healthy connection and the app in the foreground, elapsed time alone never requests landing or an emergency stop during a run. Stay with the drone and keep Circle within reach. The app cannot tell whether the motors are spinning.
 
 The count starts at the first takeoff request and restarts with each accepted Cross request. The motor check stays open until you confirm that all four motors are stationary, request an emergency stop or the app detects an interruption. The setup and idle limits apply before launch and after confirmation.
 
@@ -216,7 +230,7 @@ The app counts decoded camera frames and successful local sends. After the test,
 **This mode can start the motors. Never use it in flight.** First try Practice with the drone off. Read the [motor test safety guidance](https://docs.qgroundcontrol.com/master/en/qgc-user-guide/setup_view/motors.html).
 
 1. Disconnect the battery before removing all four propellers. Put the drone on a stable, level bench. Keep the original remote off and keep people, pets and loose objects clear. Make sure you can disconnect the battery safely without reaching over the motors. If you cannot, stay in Practice.
-2. Close RCFPVPro and PCAPdroid. Power on the drone and join its Wi-Fi. Open **Triggers**. Move a stick and release it. **Motor test** becomes available in the ready state. This separate test has two confirmations. Enabling the test starts the link. It does not request takeoff.
+2. Close RCFPVPro and PCAPdroid. Power on the drone and join its Wi-Fi. Open **Triggers**. Move a stick and release it. **Motor test** becomes available in the ready state. The timed test and reconnect switches are optional. Enabling the test starts the link. It does not request takeoff.
 3. Follow the [motor test sequence](#repeating-a-motor-test) above. If the light blinks rapidly or you are unsure, cancel setup with Circle or end the session between confirmed runs.
 4. When finished, keep clear and disconnect power when safe. Save the command log or screenshot the summary before tapping **Practice offline**. Practice sends no Wi-Fi traffic.
 
@@ -249,7 +263,7 @@ Outgoing RCFPVPro packets provide reference values for tests. The app cannot rea
 
 1. With the battery disconnected, remove all four propellers. Keep the original remote off. Put the drone on a level surface and keep clear of its motors.
 2. Close the other drone apps and PCAPdroid. Power the drone on. Join its Wi-Fi network and keep the connection when Android reports no internet.
-3. Open **Camera check**. Confirm the propellers are off, then tap **Live view**. A controller is optional. The app sends one camera startup request. It sends a camera switch request only when you press the button or R1 during a fresh live feed. It sends no flight commands and collects no exportable sample in this mode.
+3. Open **Camera check**. Tap **Live view**. A controller is optional. The app sends one camera startup request. It sends a camera switch request only when you press the button or R1 during a fresh live feed. It sends no flight commands and collects no exportable sample in this mode.
 4. With a fresh image, press **R1 · Switch** once and check the scene. The app shows a request count. Liftpad discards incomplete frames and resets its decoder after sending it. A new request needs a fresh image and a 1.5 second pause. There is no reliable lens ID. The separate Bench test still uses R1 for limited output when explicitly enabled.
 5. The image starts turned 180° for this camera. Tap **Rotate 180°** to change it. Liftpad remembers this setting for Live view, Camera check and the bench preview. Rotate your phone for a larger view. The badge indicates whether the image is current. If 600 ms pass without a fresh decoded image, the picture clears. Incoming video can be intermittent. Never use this feed for flight.
 6. Tap **Stop view** and disconnect the drone battery. The viewer also stops when the app loses focus, the Wi-Fi network changes, or ten seconds elapse without a packet from the drone.
@@ -260,7 +274,7 @@ Use **Camera check** on the main screen for this test. No controller or packet c
 
 1. With the battery disconnected, remove all four propellers. Keep the original remote off. Place the drone on a level surface facing a blank wall. Keep clear of the motors.
 2. Close RCFPVPro, any active PCAPdroid capture, and the original Liftpad. Power on the drone. Join its Wi-Fi and stay connected when Android reports no internet.
-3. In Liftpad Lab, tap **Camera check**, confirm the propellers are off and tap **Start check**. Keep the screen in the foreground for up to ten seconds. The app sends one startup request. This screen never opens the control socket or sends stick, motor or takeoff commands.
+3. In Liftpad Lab, tap **Camera check**, then tap **Start check**. Keep the screen in the foreground for up to ten seconds. The app sends one startup request. This screen never opens the control socket or sends stick, motor or takeoff commands.
 4. Once the check ends, disconnect the drone battery. With at least one incoming packet, tap **Save ZIP** and choose a local folder in the Android file picker. The default filename is `Liftpad-camera.zip`. A sample is useful even when Frames reads zero. If Packets stays at zero, take a screenshot of the message. No file is needed in that case.
 5. Treat the ZIP as camera footage. Avoid filming anyone or anything private. The screen holds one sample in RAM until you clear it or leave. Save it before closing the screen. Android may reclaim the app in the background. Liftpad does not automatically share the file. Clearing the sample leaves the exported ZIP in the folder you chose.
 
@@ -296,7 +310,7 @@ The default is 30% per axis, with a 10% stick dead zone and 4% trigger dead zone
 **Never fit the propellers during this test.** With the battery disconnected, remove all four propellers and keep track of their original locations. Keep fingers clear of the motor shafts. See the [motor test safety guidance](https://docs.qgroundcontrol.com/master/en/qgc-user-guide/setup_view/motors.html).
 
 1. Close RCFPVPro fully so the two local UDP ports are free. Turn the original remote off. Power the drone on a level bench, connect the phone to the drone Wi-Fi and keep the connection even though Android reports no internet. Do not run a VPN packet capture during this test.
-2. Select **Bench test** and read the prompts. Confirm the propellers are off. Leave **Allow limited stick output with R1** unchecked. Start the test. After the single startup packet, all controls stay centered. Even centered packets can affect the drone's state.
+2. Select **Bench test** and read the prompts. Leave **Allow limited stick output with R1** off. Start the test. After the single startup packet, all controls stay centered. Even centered packets can affect the drone's state.
 3. Watch the status. “Sent” counts local control sends. “RX” counts datagrams from the drone address on the camera socket. “Frames” counts decoded JPEGs. A rising sent count alone cannot establish delivery. Zero RX does not prove that controls failed. If a picture appears, stale frames disappear after 600 ms. Bench mode does not record packets. Use Camera check for an export.
 4. Tap **Stop test**. Circle also ends the session on a recognized controller. The app attempts three final neutral packets and closes both sockets. Neither action guarantees that the motors stop. Disconnect the battery. Record the final counts and any LED changes.
 5. An optional separate test allows small physical controller inputs. Only enable it after checking neutral with all propellers still removed. Center both sticks, release the triggers, press R1 and wait for “Limited output.” Immediately move one axis gently, then let go of R1. The sender permits at most 12 counts either side of 128 for up to two seconds per press. It centers earlier if Android stops reporting changes for 400 ms, which can happen while holding a steady input. Release R1 and re-center before another test. Touch preview cannot drive the drone.

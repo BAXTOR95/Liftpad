@@ -204,9 +204,9 @@ class FlightPilotTest {
         assertEquals(MotorCommand.LAND,tick().action)
     }
 
-    @Test fun noMovementOrMixedActionsOutsidePilot() {
+    @Test fun onlyPilotAndManualRightStickCanSendMovement() {
         for(stage in FlightStage.entries) {
-            if(stage!=FlightStage.PILOT) assertThrows(IllegalStateException::class.java) {
+            if(stage!=FlightStage.PILOT && stage!=FlightStage.DIRECT) assertThrows(IllegalStateException::class.java) {
                 FlightStatus(stage,Channels(c=129)).bytes()
             }
             if(stage!=FlightStage.LAUNCH) assertThrows(IllegalStateException::class.java) {
@@ -295,6 +295,176 @@ class FlightPilotTest {
             repeat(150) { assertArrayEquals(Wire.frame(Channels()),tick().bytes()) }
             pilot.stop()
             repeat(24) { assertEquals(4,tick().bytes()[10].toInt()) }
+        }
+    }
+
+    @Test fun postStopClickForwardsOnlyNewRightStickMotionWithNoLaunch() {
+        ready()
+        launch()
+        val right=Pad(rightX=1f,rightY=-1f)
+        pilot.axes(right,at)
+        pilot.stop()
+        repeat(24) {
+            assertFalse(pilot.selectStick(at))
+            assertEquals(MotorCommand.STOP,tick().action)
+        }
+        repeat(50) { assertEquals(Channels(),tick().axes) }
+        assertFalse(pilot.selectStick(at))
+        pilot.axes(Pad(),at-3)
+        assertTrue(pilot.selectStick(at))
+        pilot.axes(right,at-2)
+        assertEquals(Channels(),tick().axes)
+        repeat(3) {
+            // No new setup or click between successive movements.
+            pilot.axes(right.copy(leftX=-1f,leftY=1f,r2=1f),at)
+            val step=tick()
+            assertEquals(FlightStage.DIRECT,step.stage)
+            assertEquals(1,step.requests)
+            assertArrayEquals(Wire.frame(Channels(a=170,c=255)),step.bytes())
+            pilot.axes(Pad(rightX=-1f,rightY=1f),at)
+            assertArrayEquals(Wire.frame(Channels(a=86,c=1)),tick().bytes())
+            pilot.axes(Pad(),at)
+            assertEquals(Channels(),tick().axes)
+        }
+        pilot.stop()
+        repeat(24) { assertEquals(MotorCommand.STOP,tick().action) }
+        pilot.axes(right,at)
+        repeat(60) { assertArrayEquals(Wire.frame(Channels()),tick().bytes()) }
+    }
+
+    @Test fun directMatchesAll33RecordedPostStopControlFramesFromInferredInput() {
+        val stock=dualCameraControls().map { it.second }
+        val stops=stock.indices.filter { i -> i<stock.lastIndex && stock[i][10].toInt()==4 && stock[i+1][10].toInt()==0 }
+        var total=0
+        ready()
+        for (stop in stops.takeLast(2)) {
+            pilot.stop()
+            repeat(24) { tick() }
+            tick()
+            assertTrue(pilot.selectStick(at))
+            tick()
+            val gesture=stock.drop(stop+1).dropWhile { it.contentEquals(Wire.frame(Channels())) }
+                .takeWhile { !it.contentEquals(Wire.frame(Channels())) && it[10].toInt()==0 }
+            for (p in gesture) {
+                val x=((p[6].toInt() and 255)-128)/42f
+                val y=(128-(p[8].toInt() and 255))/127f
+                pilot.axes(Pad(rightX=x,rightY=y),at)
+                assertArrayEquals(p,tick().bytes())
+                total++
+            }
+            pilot.axes(Pad(),at)
+            assertEquals(Channels(),tick().axes)
+        }
+        assertEquals(33,total)
+    }
+
+    @Test fun directExitsOnInterruptionAndCrossCanRetryOrReturnToFlight() {
+        ready()
+        assertTrue(pilot.selectStick(at))
+        tick()
+        pilot.axes(Pad(rightX=1f),at)
+        assertEquals(170,tick().axes.a)
+        repeat(26) { tick() }
+        assertTrue(pilot.status.expired)
+        assertEquals(Channels(),pilot.status.axes)
+        assertEquals(MotorCommand.LAND,tick(false).action)
+        pilot.axes(Pad(),at)
+        repeat(24) { tick() }
+        assertEquals(FlightStage.CHECK,tick().stage)
+        pilot.cross(true)
+        pilot.cross(false)
+        repeat(25) {
+            assertFalse(pilot.selectStick(at))
+            assertEquals(MotorCommand.LAND,tick().action)
+        }
+        tick()
+        assertTrue(pilot.selectStick(at))
+        tick()
+        pilot.triangle(true,at)
+        tick()
+        assertEquals(MotorCommand.LAND,pilot.closingCommand())
+        pilot.land()
+        pilot.triangle(false,at)
+        repeat(25) { assertEquals(MotorCommand.LAND,tick().action) }
+        assertEquals(FlightStage.CHECK,tick().stage)
+        launch()
+        assertEquals(1,pilot.status.requests)
+    }
+
+    @Test fun directRejectsLabWrongChannelsInvalidAndStaleEvents() {
+        for (bad in listOf(Channels(b=127),Channels(d=129),Channels(c=0),Channels(a=171),Channels(a=85))) {
+            assertThrows(IllegalStateException::class.java) { FlightStatus(FlightStage.DIRECT,bad).bytes() }
+        }
+        assertFalse(pilot.selectStick(at))
+        pilot.enable(Tuning(),BenchFlag.HEADLESS)
+        pilot.axes(Pad(),at)
+        repeat(30) { tick() }
+        assertFalse(pilot.selectStick(at))
+        pilot=FlightPilot()
+        ready()
+        assertFalse(pilot.selectStick(at+200))
+        assertTrue(pilot.selectStick(at))
+        tick()
+        pilot.axes(Pad(rightX=Float.NaN),at)
+        pilot.axes(Pad(rightX=1f),at)
+        assertEquals(Channels(),tick().axes)
+        pilot.axes(Pad(),at)
+        tick()
+        launch()
+        pilot.axes(Pad(rightX=1f,rightY=1f),at)
+        assertEquals(Channels(d=166),tick().axes)
+    }
+
+    @Test fun rcLayoutUsesRightForMovementAndLeftForYawAndLift() {
+        pilot.enable(Tuning(),mapping=FlightLayout.RC)
+        pilot.axes(Pad(),at)
+        repeat(25) { tick() }
+        launch()
+        pilot.axes(Pad(rightX=1f,rightY=-1f),at)
+        assertEquals(Channels(166,128,166,128),tick().axes)
+        pilot.axes(Pad(leftX=-1f,leftY=1f),at)
+        assertEquals(Channels(128,90,128,90),tick().axes)
+        pilot.axes(Pad(leftY=1f,r2=1f),at)
+        assertEquals(Channels(b=166),tick().axes)
+        pilot.axes(Pad(leftY=1f,l2=1f,r2=1f),at)
+        assertEquals(Channels(),tick().axes)
+    }
+
+    @Test fun radioKeepsSameSocketAcrossStopManualMovementAndAnotherStop() {
+        val local=InetAddress.getLoopbackAddress()
+        DatagramSocket(0,local).use { peer ->
+            peer.soTimeout=500
+            DatagramSocket(0,local).use { vc ->
+                DatagramSocket(0,local).use { rc ->
+                    val radio=FlightRadio(pilot,vc,rc,InetSocketAddress(local,peer.localPort)) { at }
+                    fun checkSend(bytes:ByteArray) {
+                        radio.tick(true) { false }
+                        val p=DatagramPacket(ByteArray(64),64)
+                        peer.receive(p)
+                        assertEquals(rc.localPort,p.port)
+                        assertArrayEquals(bytes,p.data.copyOf(p.length))
+                        at+=40
+                    }
+                    val neutral=Wire.frame(Channels())
+                    val cut=TriggerOutput(Phase.STOP,MotorCommand.STOP).packet()
+                    pilot.enable(Tuning())
+                    pilot.axes(Pad(),at)
+                    repeat(25) { checkSend(neutral) }
+                    pilot.stop()
+                    repeat(24) { checkSend(cut) }
+                    pilot.axes(Pad(rightX=1f),at)
+                    checkSend(neutral)
+                    pilot.axes(Pad(),at)
+                    assertTrue(pilot.selectStick(at))
+                    checkSend(neutral)
+                    pilot.axes(Pad(rightX=-1f,rightY=-1f),at)
+                    checkSend(Wire.frame(Channels(a=86,c=255)))
+                    pilot.stop()
+                    repeat(24) { checkSend(cut) }
+                    checkSend(neutral)
+                    assertEquals(0,pilot.status.requests)
+                }
+            }
         }
     }
 

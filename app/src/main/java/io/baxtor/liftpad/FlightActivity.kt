@@ -35,8 +35,10 @@ class FlightActivity : Activity(), InputManager.InputDeviceListener {
     private var compact = false
     private var hint = ""
     private var hintUntil = -1L
-    private var verify: FlightStatus? = null
-    private var verifyUntil = -1L
+    private var layout = FlightLayout.GAME
+    private val circleDown = mutableSetOf<Int>()
+    private var stopTouch = false
+    private val stopHeld get() = circleDown.isNotEmpty() || stopTouch
     private var savedTrace: CommandTrace? = null
     private var writing = false
     private var extras = PracticeExtras()
@@ -49,7 +51,7 @@ class FlightActivity : Activity(), InputManager.InputDeviceListener {
     private lateinit var end: FlightButton
     private lateinit var enable: FlightButton
     private lateinit var lab: FlightButton
-    private lateinit var confirm: FlightButton
+    private lateinit var stick: FlightButton
     private lateinit var land: FlightButton
     private lateinit var stop: FlightButton
     private lateinit var lens: FlightButton
@@ -75,6 +77,7 @@ class FlightActivity : Activity(), InputManager.InputDeviceListener {
     override fun onCreate(state:Bundle?) {
         super.onCreate(state)
         val swapped = prefs.getBoolean("heightC",tune.getBoolean("swap",false))
+        layout = if (prefs.getBoolean("rc",false)) FlightLayout.RC else FlightLayout.GAME
         tuning=Tuning(tune.getInt("strafe",30),tune.getInt("forward",30),
             tune.getInt("turn",30),tune.getInt("lift",30),tune.getInt("dead",10),swapped)
         inverted = cameraInverted
@@ -141,13 +144,16 @@ class FlightActivity : Activity(), InputManager.InputDeviceListener {
         }
         with(group(Gravity.BOTTOM or Gravity.END)) {
             lab=key(Glyph.HUD,"Experimental bench signals","Lab",78) { experiment() }
-            enable=key(Glyph.GUIDE,"Set up flight controls","Enable controls",153,mint,bg) { setup() }
-            confirm=key(Glyph.CHECK,"Confirm stationary motors","Motors off?",126) { confirm() }
+            enable=key(Glyph.GUIDE,"Enable flight controls","Enable controls",153,mint,bg) { setup() }
+            stick=key(Glyph.STICK,"Enable live right stick. Movement can start motors.","R3  Live stick",144,amber,bg) { selectStick() }
             land=key(Glyph.CROSS,"Request landing","Land",85,0xe1192a42.toInt()) { requestLand() }
             stop=key(Glyph.STOP,"Emergency motor stop","STOP",89,0xfffc786d.toInt(),0xff270805.toInt()) { emergency() }
             // Emergency takes priority on initial contact, including during another action.
             stop.setOnTouchListener { v,e ->
-                if (e.actionMasked==MotionEvent.ACTION_DOWN) v.performClick()
+                when(e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { stopTouch=true; v.performClick() }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> stopTouch=false
+                }
                 true
             }
         }
@@ -172,13 +178,12 @@ class FlightActivity : Activity(), InputManager.InputDeviceListener {
         precision=false
         pad=Pad()
         lastAxis=-1L
-        verify=null
         extras=PracticeExtras()
         hintUntil=-1
     }
     private fun offline() {
         resetInput()
-        pilot=FlightPilot().apply { enable(tuning) }
+        pilot=FlightPilot().apply { enable(tuning,mapping=layout) }
         previewAt=-1L
     }
     private fun tell(value:String,ms:Long=2400L) {
@@ -209,17 +214,29 @@ class FlightActivity : Activity(), InputManager.InputDeviceListener {
 
     private fun disconnect() {
         if (!online()) return
-        val state=pilot.status.stage
-        if (state.airbornePossible || state.emergency || state==FlightStage.PROBE) return
-        link?.close()
+        // Finish a completed burst without starting another one. An intervening
+        // Circle or Cross always wins over an old tap on End.
+        synchronized(pilot) {
+            val shown=pilot.status
+            val state=shown.stage
+            if (state.canConfirm) {
+                if (stopHeld || !pilot.confirmStill(shown)) {
+                    tell("Release the controls before ending")
+                    return
+                }
+            } else if (state.airbornePossible || state.emergency || state==FlightStage.PROBE ||
+                state==FlightStage.HOLD || pilot.closingCommand()!=MotorCommand.NONE) return
+            link?.close()
+        }
     }
     private fun leave() {
         if (!online()) { finish(); return }
         val s=pilot.status.stage
         when {
-            s.inControl -> requestLand()
+            s.inControl || s==FlightStage.HOLD -> requestLand()
             s==FlightStage.PROBE -> emergency()
-            s.landing || s.emergency -> tell("Check motors before disconnecting")
+            s.canConfirm -> disconnect()
+            s.landing || s.emergency -> tell("Finishing command")
             else -> { quit=true; disconnect() }
         }
     }
@@ -228,29 +245,23 @@ class FlightActivity : Activity(), InputManager.InputDeviceListener {
 
     private fun emergency() {
         if (!pilot.enabled) return
-        verify=null
         hintUntil=-1
         pilot.stop()
     }
     private fun requestLand() {
-        verify=null
         hintUntil=-1
         pilot.land()
     }
-    private fun confirm() {
-        val shown = pilot.status
-        if (!shown.stage.canConfirm) return
-        val prior=verify
-        if (prior==null || now()>verifyUntil) {
-            verify=shown
-            verifyUntil=now()+5000L
-        } else {
-            verify=null
-            if (pilot.confirmStill(prior)) {
-                resetInput()
-                tell(if (prior.stage.emergency) "Stop checked · Control link unverified" else "Checked · Move and center a stick")
-            } else tell("Center controls and check again")
+    private fun selectStick() {
+        if (!active || modal || !hasWindowFocus() || !pilot.enabled || pilot.experiment!=null ||
+            validDevice(padId)==null || link?.closing==true || !pilot.status.stage.canSelectStick) return
+        if (online() && link?.feed?.hasFreshPicture()!=true) { tell("Waiting for camera"); return }
+        if (stopHeld || !pilot.selectStick(now())) {
+            tell("Center sticks, release buttons and click R3 again")
+            return
         }
+        extras=PracticeExtras()
+        hintUntil=-1
     }
 
     private fun switch() {
@@ -297,66 +308,56 @@ class FlightActivity : Activity(), InputManager.InputDeviceListener {
     private fun dialog(title:String,content:LinearLayout)=AlertDialog.Builder(this).setTitle(title)
         .setView(ScrollView(this).apply { addView(content) })
         .setOnDismissListener { modal=false; immerse() }
+    private fun profile() = layout.title+"   /   Lift "+if(tuning.swapVertical) "C" else "B"
+
     private fun guide() {
         if (authorized() || modal) return
         modal=true
         val body=box()
-        with(body) {
-            copyLine("Left stick   Move     /     Right stick   Turn     /     R2   Up     /     L2   Down",mint)
-            copyLine("Hold Triangle to request takeoff. Cross requests landing. Circle cuts motor power and can cause a fall.",amber)
-            copyLine("R1   Switch camera     /     Hold L1   Half sensitivity     /     Square   Minimal HUD")
-            copyLine("D-pad   Up for fit or fill, down for rotation, right for contrast. Fill crops the frame.")
-            copyLine("The pink ring follows movement. The scales show input, not measured speed or height. Camera age starts when a frame arrives.")
-            copyLine("Offline only     /     L3   Headless example     /     R3 then left stick   Roll preview",mint)
-            copyLine("Connect starts video only. Enable controls separately. This aircraft provides no reliable motor, altitude or battery feedback. Verify propeller positions against the arm labels with the battery disconnected.")
+        fun options(first:String,second:String,useSecond:Boolean):RadioButton {
+            val group=RadioGroup(this).apply { orientation=RadioGroup.HORIZONTAL }
+            body.addView(group)
+            fun add(label:String)=RadioButton(this).apply {
+                id=View.generateViewId()
+                text=label
+                group.addView(this,RadioGroup.LayoutParams(0,-2,1f))
+            }
+            val a=add(first)
+            val b=add(second)
+            group.check(if(useSecond) b.id else a.id)
+            return b
         }
-        dialog("Flight controls",body).setPositiveButton("Done",null).show()
+        val rc=options("Game","RC",layout==FlightLayout.RC)
+        body.copyLine("Game   /   Move with left, turn with right. R2 climbs, L2 descends.")
+        body.copyLine("RC   /   Move with right. Left turns and adjusts lift. Triggers override left stick lift.")
+        val c=options("Lift B  /  Move C","Lift C  /  Move B",tuning.swapVertical)
+        body.copyLine("Both vertical mappings are unverified. Use Tune for flight sensitivity.",amber)
+        body.copyLine("R3   /   Live right stick",mint)
+        body.copyLine("Before takeoff or after a stop, click R3 once for direct right stick input. It always uses A and C at the recorded range. Moving it can start motors. Circle stops output and requests a motor cut.",amber)
+        body.copyLine("Hold Triangle to take off. Cross requests landing. Hold Cross for a second burst. Check the motors yourself.")
+        body.copyLine("R1   Switch lens     /     L1   Half flight sensitivity     /     Square   Minimal HUD")
+        body.copyLine("D-pad   Up for fit or fill, down for rotation, right for contrast. In practice use L3 for headless and D-pad left for a roll preview.")
+        dialog("Flight controls",body).setPositiveButton("Save") { _,_ ->
+            layout=if(rc.isChecked) FlightLayout.RC else FlightLayout.GAME
+            tuning=tuning.copy(swapVertical=c.isChecked)
+            prefs.edit().putBoolean("heightC",c.isChecked).putBoolean("rc",rc.isChecked).apply()
+            if (!online()) offline()
+            tell(profile())
+        }.setNegativeButton("Cancel",null).show()
     }
 
     private fun setup() {
         val session=link ?: return
-        if (authorized() || modal || session.closing || session.feed.fresh(now())==null) return
+        if (authorized() || modal || !active || !hasWindowFocus() || session.closing ||
+            !session.feed.hasFreshPicture()) return
         if (validDevice(padId)==null) { tell("Move a stick on your DualSense first"); return }
-        modal=true
-        val body=box()
-        body.copyLine("Experimental · Real motor control",amber)
-        body.copyLine("Choose the lift channel. The other channel moves forward or back. Both mappings are unverified. A wrong choice can cause unintended movement.")
-        val maps=RadioGroup(this).apply { orientation=RadioGroup.HORIZONTAL }
-        fun choice(text:String)=RadioButton(this).apply {
-            id=View.generateViewId()
-            this.text=text
-            maps.addView(this,RadioGroup.LayoutParams(0,-2,1f))
-        }
-        val heightB=choice("Lift B  /  Move C")
-        val heightC=choice("Lift C  /  Move B")
-        body.addView(maps)
-        if (prefs.contains("heightC")) maps.check(if(tuning.swapVertical) heightC.id else heightB.id)
-        body.copyLine("Cross can fail. Circle requests a motor cut. Video loss triggers a landing request immediately during takeoff or after 3 seconds in flight. Control interruptions also trigger a landing attempt. Delivery is never guaranteed.",amber)
-        body.copyLine("Keep propellers off until the hardware and directions are verified. Close RCFPVPro and turn off the stock transmitter. Use a clear area and keep the drone in sight.")
-        val consent=CheckBox(this).apply { text="I understand the risks and can stop the motors." }
-        body.addView(consent)
-        val chosenDevice=padId
-        val alert=dialog("Enable controls",body).setNegativeButton("Cancel",null)
-            .setPositiveButton("Enable") { _,_ ->
-                if (!consent.isChecked || maps.checkedRadioButtonId == -1 || session !== link || !active ||
-                    session.closing || session.feed.fresh(now())==null ||
-                    validDevice(chosenDevice)==null || chosenDevice!=padId || !pad.axesCentered()) {
-                    tell("Center controls and check the camera")
-                } else {
-                    tuning=tuning.copy(swapVertical=heightC.isChecked)
-                    prefs.edit().putBoolean("heightC",heightC.isChecked).apply()
-                    resetInput()
-                    pilot.enable(tuning)
-                }
-            }.show()
-        fun check() {
-            alert.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled=
-                consent.isChecked && maps.checkedRadioButtonId != -1
-        }
-        consent.setOnCheckedChangeListener { _,_->check() }
-        maps.setOnCheckedChangeListener { _,_->check() }
-        check()
-        alert.window?.setLayout(min(resources.displayMetrics.widthPixels-dp(32),dp(600)),-2)
+        if (stopHeld || !pad.axesCentered()) { tell("Center sticks and release the controls"); return }
+        // Explicit activation starts neutral. No stored deflection or button
+        // crosses from camera view to this new control session.
+        resetInput()
+        pilot.enable(tuning,mapping=layout)
+        axes(Pad(),now())
+        refresh()
     }
 
     private fun experiment() {
@@ -378,24 +379,22 @@ class FlightActivity : Activity(), InputManager.InputDeviceListener {
             option.id
         }
         body.addView(group)
-        val check=CheckBox(this).apply { text="All four props are removed and the drone is level." }
-        body.addView(check)
         val alert=dialog("Signal lab",body).setNegativeButton("Cancel",null)
             .setPositiveButton("Set up test") { _,_ ->
                 val flag=choices[group.checkedRadioButtonId]
-                if (flag!=null && check.isChecked && session===link && !session.closing &&
+                if (flag!=null && !stopHeld && session===link && !session.closing &&
                     active && padId==chosen && validDevice(chosen)!=null &&
                     session.feed.fresh(now())!=null && pad.axesCentered()) {
                     resetInput()
                     pilot.enable(tuning,flag)
+                    axes(Pad(),now())
                 } else tell("Center controls and check the camera")
             }.show()
         fun update() {
             alert.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled=
-                check.isChecked && group.checkedRadioButtonId in choices
+                group.checkedRadioButtonId in choices
         }
         group.setOnCheckedChangeListener { _,_->update() }
-        check.setOnCheckedChangeListener { _,_->update() }
         update()
         alert.window?.setLayout(min(resources.displayMetrics.widthPixels-dp(32),dp(580)),-2)
     }
@@ -455,57 +454,64 @@ class FlightActivity : Activity(), InputManager.InputDeviceListener {
         val online=live!=null
         val isLive=mode==FlightView.VIDEO
         val control=authorized()
-        if (t>verifyUntil || verify?.stage!=stage || verify?.landCount!=state.landCount) verify=null
-        val checking=verify!=null
-        back.shown(!control || !playing)
+        val testing=pilot.experiment!=null
+        val direct=stage==FlightStage.DIRECT
+        val possible=playing || stage==FlightStage.HOLD
+        back.shown(!control || !possible)
         guide.shown(!control)
         save.shown(!online && savedTrace?.hasData==true,!writing)
         connect.shown(!online,!writing)
-        end.shown(online && !playing && stage!=FlightStage.PROBE,!closed)
+        end.shown(online && (!possible || stage.canConfirm) && stage!=FlightStage.PROBE,!closed)
+        val closeLabel=if (stage.canConfirm) "End" else "Disconnect"
+        if (end.text.toString()!=closeLabel) end.text=closeLabel
         lab.shown(online && !control,isLive)
         enable.shown(online && !control,isLive)
-        lens.shown(online,isLive && stage.allowLens && pilot.experiment==null)
+        lens.shown(online,isLive && stage.allowLens && !testing)
         fit.shown(online)
         rotate.shown(online)
         lightButton.shown(true)
         reticle.shown(true)
-        land.shown(playing && !stage.emergency,!closed)
-        stop.shown(control || playing)
-        confirm.shown(stage.canConfirm && !closed)
-        val text=if (checking) "Confirm off" else "Motors off?"
-        if (confirm.text.toString()!=text) confirm.text=text
+        land.shown(possible && !stage.emergency && !testing,!closed)
+        stop.shown(control || possible)
+        stick.shown(stage.canSelectStick && !testing && !closed,(!online || isLive) && !stopHeld)
         val input=when {
-            !online || !control || stage==FlightStage.READY ->
-                flightMix(pad,tuning,precision)
-            stage==FlightStage.PILOT && !state.expired && isLive -> flightMix(pad,tuning,precision)
+            direct -> Motion(strafe=(state.axes.a-128)/42f,forward=(state.axes.c-128)/127f)
+            stage.canConfirm -> Motion()
+            !online || !control || stage==FlightStage.READY -> flightMix(pad,tuning,precision,layout)
+            stage==FlightStage.PILOT && !state.expired && isLive -> flightMix(pad,tuning,precision,layout)
             else -> Motion()
         }
         val hintText=when {
             closed -> "Closing · Check the motors"
-            checking -> "Only confirm if all four motors are visibly still"
-            stage==FlightStage.CUT -> "Motor cut requested"
-            stage==FlightStage.STOPPED -> "Check all motors · Control link unverified"
-            stage==FlightStage.CHECK -> "Check all motors · Cross retries landing"
+            stage==FlightStage.CUT -> "Stop requested · Release the controls"
             stage==FlightStage.LAND -> state.note
             stage==FlightStage.LAUNCH -> "Takeoff requested"
             stage==FlightStage.PROBE -> "Sending centered test · Keep clear"
-            stage==FlightStage.REVIEW -> "Test ended · Check motors, then disconnect"
-            pilot.experiment!=null && stage==FlightStage.HOLD -> "Keep holding Square"
-            pilot.experiment!=null && stage==FlightStage.READY -> "Hold Square · "+pilot.experiment?.shortName+" test"
+            stage==FlightStage.REVIEW || (testing && stage.canConfirm) -> "Test ended · Check motors, then disconnect"
+            testing && stage==FlightStage.HOLD -> "Keep holding Square"
+            testing && stage==FlightStage.READY -> "Hold Square · "+pilot.experiment?.shortName+" test"
             stage==FlightStage.HOLD -> "Keep holding Triangle"
-            online && !isLive -> if (stage.inControl) "Land request after 3 s of video loss" else "Check the drone Wi-Fi"
+            online && !isLive -> if (stage.inControl) "Video lost · Check the drone" else "Check the drone Wi-Fi"
             t<hintUntil -> hint
-            state.expired && online -> "No recent axis event · Output centered"
+            stage.canConfirm && stopHeld -> "Release Circle or STOP"
+            stage.canConfirm && !pad.axesCentered() -> "Stick paused · Center, then click R3 to enable"
+            stage==FlightStage.STOPPED -> "Motors still? R3 enables live stick · Movement can spin motors"
+            stage==FlightStage.CHECK -> "Cross retries · If stopped, hold Triangle or click R3 for live stick"
+            state.expired -> "Output centered · Release and move the stick"
+            direct -> if (online) "Right stick can spin motors · Center and hold Triangle for flight"
+                      else "Right stick practice · Center and hold Triangle for flight"
             state.precision -> "Precision  /  50%"
             !online && padId<0 -> "Move a stick to practice   /   Connect for live video"
-            online && !control -> if (padId<0) "Camera only · Move a stick to select your controller" else "Camera only · Flight controls off"
+            online && !control -> if (padId<0) "Camera only · Move a stick to select your controller" else
+                profile()+"   /   Unverified · Change in Controls"
+            stage==FlightStage.CENTER && !testing && !pad.axesCentered() -> "Center, then click R3 for live right stick"
             stage==FlightStage.CENTER -> if (lastAxis<0) "Move and center a stick" else "Center sticks and release triggers"
-            stage==FlightStage.READY && !compact -> if (online) "Hold Triangle for takeoff   /   Lift "+(if(tuning.swapVertical) "C" else "B") else "Hold Triangle to practice takeoff"
+            stage==FlightStage.READY && !compact -> if (online) "Hold Triangle for takeoff · R3 enables stick that can spin motors" else "Hold Triangle for takeoff   /   R3 for stick practice"
             else -> ""
         }
         hud.data=HudData(mode,picture,input,state,padId>=0,live?.feed?.fps ?: 0,
             if (picture==null) 0 else ((t-picture.whenMs)/20*20).toInt(),
-            if(state.launchAt<0) -1 else (t-state.launchAt)/1000,compact,fill,inverted,boost,hintText)
+            if(state.launchAt<0) -1 else (t-state.launchAt)/1000,compact,fill,inverted,boost,hintText,pad.rightX,-pad.rightY,layout)
     }
 
     private val tick=object:Runnable {
@@ -546,8 +552,12 @@ class FlightActivity : Activity(), InputManager.InputDeviceListener {
         val down=event.action==KeyEvent.ACTION_DOWN
         val key=event.keyCode
         if (key==KeyEvent.KEYCODE_BUTTON_B) {
-            if (down && event.repeatCount==0 && (online() || pilot.status.stage.airbornePossible || pilot.status.stage.emergency)) emergency()
-            else if (down && !online()) offline()
+            if (!down) circleDown.remove(event.deviceId)
+            else if (event.repeatCount==0) {
+                circleDown.add(event.deviceId)
+                if (online() || pilot.status.stage.airbornePossible || pilot.status.stage.emergency ||
+                    pilot.status.stage==FlightStage.HOLD) emergency() else offline()
+            }
             return true
         }
         if (!active || !hasWindowFocus() || modal || event.deviceId!=padId || (down && event.repeatCount!=0)) return true
@@ -556,10 +566,10 @@ class FlightActivity : Activity(), InputManager.InputDeviceListener {
         if (down && (event.isCanceled || age !in 0L..160L)) return true
         when(key) {
             KeyEvent.KEYCODE_BUTTON_A -> {
-                if (down) { verify=null; hintUntil=-1 }
+                if (down) hintUntil=-1
                 pilot.cross(down)
             }
-            KeyEvent.KEYCODE_BUTTON_Y -> pilot.triangle(down,now()-age)
+            KeyEvent.KEYCODE_BUTTON_Y -> if (!down || !stopHeld) pilot.triangle(down,now()-age)
             KeyEvent.KEYCODE_BUTTON_L1 -> { precision=down; pilot.fine(down) }
             KeyEvent.KEYCODE_BUTTON_R1 -> if (down) switch()
             KeyEvent.KEYCODE_BUTTON_X -> if (pilot.experiment!=null) pilot.square(down,now()-age)
@@ -568,9 +578,10 @@ class FlightActivity : Activity(), InputManager.InputDeviceListener {
             KeyEvent.KEYCODE_DPAD_DOWN -> if(down) flip()
             KeyEvent.KEYCODE_DPAD_RIGHT -> if(down) light()
             KeyEvent.KEYCODE_BUTTON_START -> if(down && !authorized()) guide()
-            KeyEvent.KEYCODE_BUTTON_THUMBR,KeyEvent.KEYCODE_BUTTON_THUMBL -> if (down && !online()) {
-                extras.press(if(key==KeyEvent.KEYCODE_BUTTON_THUMBR) PracticeExtras.Key.R3 else PracticeExtras.Key.L1,pad)
-                tell(if(key==KeyEvent.KEYCODE_BUTTON_THUMBR) extras.message.substringBefore(".")
+            KeyEvent.KEYCODE_BUTTON_THUMBR -> if (down) selectStick()
+            KeyEvent.KEYCODE_DPAD_LEFT,KeyEvent.KEYCODE_BUTTON_THUMBL -> if (down && !online()) {
+                extras.press(if(key==KeyEvent.KEYCODE_DPAD_LEFT) PracticeExtras.Key.R3 else PracticeExtras.Key.L1,pad)
+                tell(if(key==KeyEvent.KEYCODE_DPAD_LEFT) extras.message.substringBefore(".")
                     else if(extras.headless) "Headless example · Nose right" else "Headless example off")
             }
             KeyEvent.KEYCODE_BUTTON_L2,KeyEvent.KEYCODE_BUTTON_R2 -> {
@@ -588,6 +599,7 @@ class FlightActivity : Activity(), InputManager.InputDeviceListener {
     override fun onInputDeviceAdded(id:Int)=Unit
     override fun onInputDeviceChanged(id:Int)=onInputDeviceRemoved(id)
     override fun onInputDeviceRemoved(id:Int) {
+        circleDown.remove(id)
         if (id!=padId) return
         padId=-1
         if (authorized()) link?.close()
@@ -609,6 +621,8 @@ class FlightActivity : Activity(), InputManager.InputDeviceListener {
     }
     override fun onPause() {
         active=false
+        circleDown.clear()
+        stopTouch=false
         ui.removeCallbacks(tick)
         inputs.unregisterInputDeviceListener(this)
         link?.close()
