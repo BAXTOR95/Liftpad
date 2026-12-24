@@ -58,8 +58,10 @@ class TriggerUiTest {
         fun waitMs(ms:Long) = loop.idleFor(ms,TimeUnit.MILLISECONDS)
         fun view(s:String)=nodes(root).filterIsInstance<TextView>().firstOrNull { it.text.toString()==s }
         fun present(s:String)=assertTrue("Missing $s. " + nodes(root).filterIsInstance<TextView>().map{it.text},view(s)?.isShown==true)
-        fun controls(r:Float=0f,l:Float=0f,forward:Float=0f) {
+        fun controls(r:Float=0f,l:Float=0f,forward:Float=0f,rx:Float=0f,ry:Float=0f) {
             val axes=MotionEvent.PointerCoords().apply {
+                setAxisValue(MotionEvent.AXIS_RX,rx)
+                setAxisValue(MotionEvent.AXIS_RY,ry)
                 setAxisValue(MotionEvent.AXIS_Y,-forward)
                 setAxisValue(MotionEvent.AXIS_LTRIGGER,l)
                 setAxisValue(MotionEvent.AXIS_RTRIGGER,r)
@@ -89,6 +91,27 @@ class TriggerUiTest {
         controls()
         present("Ready for Triangle")
         shot(root,name)
+        val preview = nodes(root).filterIsInstance<StickTraceView>().single()
+        assertFalse(preview.isShown)
+        controls(rx=1f)
+        present("Right stick preview")
+        controls()
+        assertTrue(nodes(root).filterIsInstance<TextView>().any { it.text.startsWith("One axis stayed centered") })
+        assertTrue(preview.isShown && "Vertical   128" in preview.contentDescription)
+        for (i in 0..12) {
+            val angle=i*Math.PI/6
+            controls(rx=Math.cos(angle).toFloat(),ry=Math.sin(angle).toFloat())
+        }
+        controls()
+        present("Ready for Triangle")
+        present("Offline   ·   No timer   ·   No Wi-Fi output")
+        assertTrue(preview.contentDescription.toString(),"Horizontal   86–170" in preview.contentDescription && "Vertical   1–255" in preview.contentDescription)
+        assertNull(a.javaClass.getDeclaredField("link").apply { isAccessible=true }.get(a))
+        if (name=="triggers") shot(root,"practice-stick")
+        key(KeyEvent.KEYCODE_BUTTON_B)
+        key(KeyEvent.KEYCODE_BUTTON_B,false)
+        waitMs(500)
+        assertFalse(preview.isShown)
         val l1=KeyEvent.KEYCODE_BUTTON_L1
         key(l1,device=36)
         key(l1,repeat=1)
@@ -189,19 +212,24 @@ class TriggerUiTest {
         val boxes=nodes(alert.window!!.decorView).filterIsInstance<CheckBox>()
         val yes=alert.getButton(AlertDialog.BUTTON_POSITIVE)
         assertFalse(yes.isEnabled)
-        assertEquals(3,boxes.size)
+        assertEquals(4,boxes.size)
+        val auto=boxes.single { it.text.startsWith("Optional e88pilot") }
+        assertFalse(auto.isChecked)
+        auto.performClick()
+        assertTrue(auto.isChecked)
         val timed=boxes.single { it.text.startsWith("Optional timed test") }
         assertFalse(timed.isChecked)
         assertEquals("Enable manual test",yes.text.toString())
         timed.performClick()
         assertEquals("Enable timed test",yes.text.toString())
+        assertFalse(auto.isEnabled || auto.isChecked)
         boxes.first().performClick()
         assertFalse(yes.isEnabled)
         boxes[1].performClick()
         assertTrue(yes.isEnabled)
         timed.performClick()
-        assertTrue(yes.isEnabled)
-        assertFalse(timed.isChecked)
+        assertTrue(yes.isEnabled && auto.isEnabled)
+        assertFalse(timed.isChecked || auto.isChecked)
         assertEquals("Enable manual test",yes.text.toString())
         waitMs(350)
         boxes.forEach { it.jumpDrawablesToCurrentState() }
@@ -283,6 +311,7 @@ class TriggerUiTest {
         fun field(k:String,v:String) {
             a.javaClass.getDeclaredField(k).apply { isAccessible=true; set(a,v) }
         }
+        a.javaClass.getDeclaredField("completedTrace").apply { isAccessible=true; set(a,log.trace) }
         field("report","Timed test   ·   " + log.summary(214))
         field("headline",log.headline())
         field("summary","Keep clear and disconnect power. Packet counts show local sends only.")
@@ -298,11 +327,33 @@ class TriggerUiTest {
         assertTrue(details.text.contains("Startup to stick  5.24 s"))
         assertTrue(details.text.contains("6 s timer"))
         assertTrue(details.text.contains("Stop  0"))
+        shown.single { it.text=="Save command log" }.performClick()
+        val request = shadowOf(a).nextStartedActivityForResult
+        val create = request.intent
+        assertEquals(android.content.Intent.ACTION_CREATE_DOCUMENT,create.action)
+        assertEquals("text/csv",create.type)
+        assertTrue(create.getBooleanExtra(android.content.Intent.EXTRA_LOCAL_ONLY,false))
         assertFalse(shown.any { it.text=="Motor test…" || it.text.startsWith("Emergency stop") })
         val pos=IntArray(2)
         details.getLocationOnScreen(pos)
         assertTrue(pos[1]+details.height < root.height)
         shot(root,"motor-report")
+        val dest = android.net.Uri.parse("content://local.test/commands.csv")
+        val bytes = java.io.ByteArrayOutputStream()
+        shadowOf(a.contentResolver).registerOutputStreamSupplier(dest) { bytes }
+        shadowOf(a).callOnActivityResult(request.requestCode,android.app.Activity.RESULT_OK,
+            android.content.Intent().setData(dest))
+        val deadline=System.nanoTime()+4_000_000_000L
+        while (shown.none { it.text.startsWith("Saved") } && System.nanoTime()<deadline) {
+            loop.idle()
+            Thread.sleep(10)
+        }
+        assertTrue(shown.any { it.text.startsWith("Saved") })
+        val rows = bytes.toString("UTF-8").trim().lines()
+        assertEquals("send,elapsed_ms,source_port,action,A,B,C,D,payload_hex",rows.first())
+        assertTrue(rows[1].startsWith("1,0,7070,hello,"))
+        assertEquals(75,rows.count { ",7060,02," in it })
+        assertEquals(50,rows.count { ",7060,01," in it })
         // A controller bump must not clear the only copy of a report.
         val now=SystemClock.uptimeMillis()
         val e=MotionEvent.obtain(now,now,MotionEvent.ACTION_MOVE,1,
@@ -517,21 +568,23 @@ class TriggerUiTest {
         set(a,"sample",Sample(Pad(crossAt=SystemClock.uptimeMillis(),crossHeld=true),SystemClock.uptimeMillis()))
         set(run,"sent",304)
         val hold=show(TriggerOutput(Phase.LAND,MotorCommand.LAND,progress=.50f,remainingMs=4500,elapsedMs=500,
-            landCause=LandCause.CROSS,round=1,landAttempt=1))
+            landCause=LandCause.CROSS,round=1,landAttempt=1,landStep=LandStep.HOLD_FOR_SECOND))
         assertTrue("Run 1   ·   Landing request 1" in hold)
-        assertTrue(hold.any { "One request per press" in it })
+        assertTrue(hold.any { "Hold Cross for two bursts" in it })
         checkClock(hold,"Backup stop in 4.5 s","Since Cross   0.5 s")
         assertFalse("All four motors stopped" in hold)
         if (!timed) shot(root,"hold-land")
         set(run,"sent",321)
-        val released=show(TriggerOutput(Phase.VERIFY,remainingMs=3840,elapsedMs=1160,
-            landCause=LandCause.CROSS,round=1,landAttempt=1))
+        val released=show(TriggerOutput(Phase.LAND,MotorCommand.LAND,remainingMs=3840,elapsedMs=1160,
+            landCause=LandCause.CROSS,round=1,landAttempt=1,landStep=LandStep.SECOND))
         assertTrue("Run 1   ·   Landing request 1" in released)
-        assertTrue("Check all four motors" in released)
+        assertTrue("Release Cross" in released)
         checkClock(released,"Backup stop in 3.9 s","Since Cross   1.1 s")
         assertTrue(released.any { it.contains("Circle now") })
-        assertFalse(nodes(root).filterIsInstance<Button>().single { it.text=="Motors spun, now all four stopped" }.isEnabled)
+        assertFalse(released.any { it.contains("all four stopped") })
         if (!timed) shot(root,"release-land")
+        show(TriggerOutput(Phase.VERIFY,round=1,landAttempt=1))
+        assertFalse(nodes(root).filterIsInstance<Button>().single { it.text=="Motors spun, now all four stopped" }.isEnabled)
         set(a,"sample",Sample())
         set(run,"sent",356)
         val verifying=show(TriggerOutput(Phase.VERIFY,remainingMs=3200,elapsedMs=6800,landCause=LandCause.CROSS,round=1,landAttempt=1))
@@ -588,6 +641,7 @@ class TriggerUiTest {
             assertFalse(finish.isShown)
             assertTrue(stationary.isShown && stationary.isEnabled)
             assertTrue(noStart.isEnabled && noStart.isShown)
+            assertTrue(button("Spun, now stopped   ·   Right stick").isEnabled)
             shot(root,"stop-check")
             set(run,"confirmed",2)
             val choice=show(TriggerOutput(Phase.CHECK_LINK,round=2,stopId=1,remainingMs=29000))
@@ -614,21 +668,33 @@ class TriggerUiTest {
             a.dispatchKeyEvent(KeyEvent(now,now,KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_BUTTON_L1,
                 0,0,35,0,0,InputDevice.SOURCE_GAMEPAD))
             assertSame(before,inert.sample.get())
-            fun axes(x: Float) {
+            fun axes(x: Float,y: Float=0f) {
                 val at = SystemClock.uptimeMillis()
-                val coords = MotionEvent.PointerCoords().apply { setAxisValue(MotionEvent.AXIS_RX,x) }
+                val coords = MotionEvent.PointerCoords().apply {
+                    setAxisValue(MotionEvent.AXIS_RX,x)
+                    setAxisValue(MotionEvent.AXIS_RY,y)
+                }
                 val event = MotionEvent.obtain(at,at,MotionEvent.ACTION_MOVE,1,
                     arrayOf(MotionEvent.PointerProperties().apply { id=0 }),arrayOf(coords),
                     0,0,1f,1f,35,0,InputDevice.SOURCE_JOYSTICK,0)
                 a.dispatchGenericMotionEvent(event)
                 event.recycle()
             }
-            axes(.8f)
+            axes(.8f,-.6f)
             assertEquals(.8f,inert.sample.get().raw.rightX,.001f)
+            assertEquals(-.6f,inert.sample.get().raw.rightY,.001f)
             show(TriggerOutput(Phase.DIRECTION,channels=Channels(a=162),round=2,stopId=1,remainingMs=23000))
             assertFalse(finish.isShown || stationary.isShown)
             assertTrue(stop.isShown)
-            show(TriggerOutput(Phase.VERIFY_DIRECTION,round=2,stopId=1,remainingMs=22600))
+            val trail = List(16) {
+                val angle=it*2*Math.PI/16
+                Channels(a=128+(42*Math.cos(angle)).toInt(),c=128+(127*Math.sin(angle)).toInt())
+            }
+            show(TriggerOutput(Phase.VERIFY_DIRECTION,round=2,stopId=1,remainingMs=22600,
+                gesture=trail,lastGesture="16 packets   ·   A 86–170   ·   C 1–255"))
+            val plot = nodes(root).filterIsInstance<StickTraceView>().single()
+            assertTrue(plot.isShown && "Vertical   1–255" in plot.contentDescription)
+            shot(root,"gesture")
             assertFalse(stationary.isEnabled)
             axes(0f)
             loop.idleFor(80,TimeUnit.MILLISECONDS)
@@ -643,7 +709,7 @@ class TriggerUiTest {
             show(TriggerOutput(Phase.RECONNECTING,round=2,stopId=1,remainingMs=27000))
             assertTrue(stop.isShown && finish.isShown)
             assertFalse(reconnect.isShown || rapid.isShown || resume.isShown)
-            val recheck=show(TriggerOutput(Phase.RECHECK_LINK,round=2,stopId=1,remainingMs=26000))
+            val recheck=show(TriggerOutput(Phase.RECHECK_LINK,round=2,stopId=1,remainingMs=26000,handshakeSent=true))
             assertTrue("Check the light again" in recheck)
             assertTrue(rapid.isShown && resume.isShown && stop.isShown && !reconnect.isShown)
             shot(root,"recheck-link")

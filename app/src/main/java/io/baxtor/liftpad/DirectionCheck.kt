@@ -5,15 +5,17 @@ import kotlin.math.roundToInt
 
 /**
  * One explicit right-stick gesture after the pilot has seen all four motors stop.
- * Only the recovery screen can reach this class. Never synthesize a deflection.
+ * Only the recovery screen can send this input. Offline practice can plot it.
+ * Never synthesize a deflection.
  */
 internal class DirectionCheck(private val opened: Long) {
     companion object {
         const val MIN_TIME_LEFT = 3000L
-        const val MAX_FRAMES = 22
+        const val MAX_FRAMES = 40
         const val A_LIMIT = 42
-        // C may be throttle on this firmware. Do not send full throttle to test a theory.
-        const val C_LIMIT = 12
+        // Stock movement can span the full C channel. Only a pilot-selected
+        // post-stop check may use this mapping. The trigger path stays limited.
+        const val C_LIMIT = 127
         private const val FRESH_MS = 160L
     }
 
@@ -38,7 +40,9 @@ internal class DirectionCheck(private val opened: Long) {
         val p = s.raw
         val magnitude = maxOf(abs(p.rightX),abs(p.rightY))
         if (magnitude < (if (started) .10f else .20f)) return null
-        fun axis(v: Float, limit: Int) = if (abs(v) < .10f) 128 else 128 + (v*limit).roundToInt()
+        // During a circle one component can be small while the other is
+        // near its limit. Preserve these components outside the drift band.
+        fun axis(v: Float, limit: Int) = if (abs(v) < .04f) 128 else 128 + (v*limit).roundToInt()
         return Channels(a=axis(p.rightX,A_LIMIT),c=axis(-p.rightY,C_LIMIT))
     }
 

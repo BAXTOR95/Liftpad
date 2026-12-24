@@ -7,6 +7,7 @@ import java.util.Locale
 
 /** Only completed local send calls. No camera data, network names or device identifiers. */
 internal class MotorLog {
+    val trace = CommandTrace()
     private var hello = -1L
     private var first = -1L
     private var previous = -1L
@@ -47,7 +48,13 @@ internal class MotorLog {
     private var directionMaxC = 128
     private var directionLast = -1L
     private var directionFirst = -1L
+    private var gestureCount = 0
+    private val gestures = ArrayDeque<String>()
+    var lastGesture = ""
+        private set
+    private var gesturePackets = 0
     private var reconnects = 0
+    private var automaticRequests = 0
     private var reconnectPackets = 0
     private var lastReconnectDelay = ""
     private var lightChecks = 0
@@ -72,6 +79,7 @@ internal class MotorLog {
     }
 
     fun record(at: Long, source: Int, dest: Int, data: ByteArray) {
+        trace.add(at,source,data)
         if (hello < 0) {
             if (source != 7070 || dest != 7080 || !data.contentEquals(bytes("cc5a01820236b7"))) different++
             hello = at
@@ -128,7 +136,7 @@ internal class MotorLog {
                 land++
             }
             data.contentEquals(reference[3]) -> {
-                directionOpen = false
+                endGesture()
                 if (stopTime < 0) stopTime = at
                 lastStop = at
                 stopFrames = decodedFrames
@@ -137,7 +145,7 @@ internal class MotorLog {
             }
             directionOpen && observed >= 0 && data[10].toInt() == 0 &&
                 data[7] == 128.toByte() && data[9] == 128.toByte() &&
-                (data[6].toInt() and 255) in 86..170 && (data[8].toInt() and 255) in 116..140 -> {
+                (data[6].toInt() and 255) in 86..170 && (data[8].toInt() and 255) in 1..255 -> {
                 val a = data[6].toInt() and 255
                 val c = data[8].toInt() and 255
                 if (directionLast < 0) {
@@ -152,6 +160,7 @@ internal class MotorLog {
                 directionMaxA = maxOf(directionMaxA,a)
                 directionMinC = minOf(directionMinC,c)
                 directionMaxC = maxOf(directionMaxC,c)
+                gesturePackets++
                 directionPackets++
                 directionLast = at
             }
@@ -178,7 +187,20 @@ internal class MotorLog {
 
     fun noteDirection() {
         directionOpen = true
+        gesturePackets = 0
         directionLast = -1L
+        lastGesture = ""
+    }
+
+    fun endGesture() {
+        if (!directionOpen) return
+        directionOpen = false
+        if (gesturePackets == 0) return
+        gestureCount++
+        val axes = "A $directionMinA–$directionMaxA   ·   C $directionMinC–$directionMaxC"
+        lastGesture = "$gesturePackets packets   ·   $axes"
+        if (gestures.size == 3) gestures.removeFirst()
+        gestures.addLast("Move $gestureCount   ·   +$directionDelay   ·   $lastGesture")
     }
 
     fun noteDirectionCheck() {
@@ -188,7 +210,8 @@ internal class MotorLog {
 
     fun noteDirectionLight() { directionLights++ }
 
-    fun noteReconnect(at: Long) {
+    fun noteReconnect(at: Long, automatic: Boolean = false) {
+        if (automatic) automaticRequests++
         reconnects++
         lastReconnectDelay = delay(lastStop,at)
     }
@@ -283,6 +306,7 @@ internal class MotorLog {
                     append("Stop checks  $checkedStops    ·    Last via ${lastStopOrigin?.label}\n")
                     if (directionPackets > 0) {
                         append("Direction packets  $directionPackets   ·   Still checks  $directionChecks\n")
+                        if (gestures.size > 1) gestures.dropLast(1).forEach { append("$it\n") }
                         if (directionLast >= 0) {
                             append("Last stop to movement  $directionDelay\n")
                             append("Right stick span  ${delay(directionFirst,directionLast)}   ·   A $directionMinA–$directionMaxA   ·   C $directionMinC–$directionMaxC\n")
@@ -290,6 +314,7 @@ internal class MotorLog {
                         append("No rapid blink reported after movement  $directionLights\n")
                     }
                     if (reconnects > 0) {
+                        if (automaticRequests > 0) append("Automatic reconnects  $automaticRequests\n")
                         append("Reconnect requests  $reconnects    ·    Packets sent  $reconnectPackets\n")
                         append("Last stop to reconnect  $lastReconnectDelay\n")
                         append("No rapid blink reported after reconnect  $lightChecks\n")

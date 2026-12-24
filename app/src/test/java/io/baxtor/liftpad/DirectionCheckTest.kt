@@ -19,26 +19,26 @@ class DirectionCheckTest {
             Sample(Pad(rightX=.19f),600))) {
             assertEquals(Channels(),arm().next(600,s).channels)
         }
-        assertEquals(Channels(a=170,c=122),gate.next(200,Sample(move,200)).channels)
-        assertEquals(Channels(a=86),arm().next(200,Sample(Pad(rightX=-1f,rightY=.08f),200)).channels)
-        assertEquals(Channels(c=140),arm().next(200,Sample(Pad(rightY=-1f),200)).channels)
+        assertEquals(Channels(a=170,c=65),gate.next(200,Sample(move,200)).channels)
+        assertEquals(Channels(a=86),arm().next(200,Sample(Pad(rightX=-1f,rightY=.03f),200)).channels)
+        assertEquals(Channels(c=255),arm().next(200,Sample(Pad(rightY=-1f),200)).channels)
     }
 
     @Test fun boundedChannelsAndNoReentryEvenWithANewGesture() {
         val gate = arm()
-        repeat(22) {
+        repeat(40) {
             val now = 120L+it*40L
             val output = gate.next(now,Sample(move,now))
             assertEquals(Phase.DIRECTION,output.phase)
-            assertEquals(Channels(a=170,c=122),output.channels)
+            assertEquals(Channels(a=170,c=65),output.channels)
             assertEquals(MotorCommand.NONE,output.command)
             assertTrue(Wire.valid(output.packet()))
         }
-        val idle = gate.next(1000,Sample(move,1000))
+        val idle = gate.next(1720,Sample(move,1720))
         assertEquals(Phase.VERIFY_DIRECTION,idle.phase)
         assertEquals(Channels(),idle.channels)
-        gate.next(1040,Sample(Pad(),1040))
-        assertEquals(Channels(),gate.next(1080,Sample(move,1080)).channels)
+        gate.next(1760,Sample(Pad(),1760))
+        assertEquals(Channels(),gate.next(1800,Sample(move,1800)).channels)
     }
 
     @Test fun releaseTimeoutAndConflictsLatchUntilAnotherSessionCheck() {
@@ -54,7 +54,7 @@ class DirectionCheckTest {
         }
         val gate = arm()
         gate.next(120,Sample(move,120))
-        assertEquals(Phase.VERIFY_DIRECTION,gate.next(1000,Sample(move,1000)).phase)
+        assertEquals(Phase.VERIFY_DIRECTION,gate.next(1720,Sample(move,1720)).phase)
     }
 
     @Test fun finalCheckResamplesStickAndRejectsReleaseOrStaleMotionDuringWifiCheck() {
@@ -68,6 +68,6 @@ class DirectionCheckTest {
         }
         val gate = arm()
         gate.next(120,Sample(move,120))
-        assertEquals(Channels(a=86,c=122),gate.recheck(140,Sample(move.copy(rightX=-1f),135)))
+        assertEquals(Channels(a=86,c=65),gate.recheck(140,Sample(move.copy(rightX=-1f),135)))
     }
 }

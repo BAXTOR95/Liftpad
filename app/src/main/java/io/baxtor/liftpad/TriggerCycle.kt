@@ -23,6 +23,8 @@ internal enum class LandCause(val label: String) {
     CROSS("Cross"), TIMER("6 s timer"), BOTH("Cross and timer together")
 }
 
+internal enum class LandStep { SINGLE, HOLD_FOR_SECOND, SECOND }
+
 internal data class TriggerOutput(
     val phase: Phase,
     val command: MotorCommand = MotorCommand.NONE,
@@ -33,15 +35,20 @@ internal data class TriggerOutput(
     val round: Int = 0,
     val elapsedMs: Long = 0L,
     val landAttempt: Int = 0,
+    val landStep: LandStep = LandStep.SINGLE,
     val stopId: Int = 0,
     val stopOrigin: StopOrigin? = null,
     val directionReady: Boolean = false,
     val directionChecked: Boolean = false,
     val directionAttempt: Int = 0,
+    val handshakeSent: Boolean = false,
+    val autoPending: Boolean = false,
+    val lastGesture: String = "",
+    val gesture: List<Channels> = emptyList(),
     val reconnectWaitMs: Long = 0
 ) {
     // A new right stick gesture or one handshake needs a fresh stationary check.
-    val canTryRecovery get() = phase == Phase.CHECK_LINK || (phase == Phase.RECHECK_LINK && directionChecked)
+    val canTryRecovery get() = phase.linkChoice && !handshakeSent && !autoPending
 
     fun packet(): ByteArray {
         require(command == MotorCommand.NONE || channels == Channels())
@@ -79,6 +86,9 @@ internal class TriggerCycle(private val tuning: Tuning, mode: CycleMode = CycleM
     private var attempt = 0
     private var takeoffCount = 0
     private var burstCount = 0
+    private var step = LandStep.SINGLE
+    private var landingPress = -1L
+    private var separated = false
 
     private fun enter(next: Phase, now: Long) {
         if (phase != next) { phase = next; since = now }
@@ -92,6 +102,9 @@ internal class TriggerCycle(private val tuning: Tuning, mode: CycleMode = CycleM
         if (firstLand < 0L) firstLand = now
         attempt++
         landCause = cause
+        landingPress = pressedAt
+        step = if (cause == LandCause.CROSS) LandStep.HOLD_FOR_SECOND else LandStep.SINGLE
+        separated = false
         burstCount = 0
         // Account for a press between sender ticks, without shortening the action
         // by more than one normal tick if Android delivered the input late.
@@ -100,8 +113,8 @@ internal class TriggerCycle(private val tuning: Tuning, mode: CycleMode = CycleM
     }
 
     // A single stock Land request lasts about one second (24 or 25 frames).
-    // Holding Cross never sends a second request. A retry needs a new down edge
-    // after the sender has returned to neutral.
+    // The older capture also has 25 Land, one neutral, 25 Land. Only an
+    // uninterrupted hold through that neutral tick enables this second group.
     private fun landing(now: Long, s: Sample): TriggerOutput {
         val remaining = if (timed) BACKUP_MS - (now - firstLand) else 0L
         if (timed && remaining <= 0L) {
@@ -114,14 +127,27 @@ internal class TriggerCycle(private val tuning: Tuning, mode: CycleMode = CycleM
         if (phase == Phase.VERIFY && pad.crossAt > since && now-pad.crossAt in 0L..160L)
             beginLanding(now,LandCause.CROSS,pad.crossAt)
         if (phase == Phase.LAND) {
+            // Only the uninterrupted press for this request can add a second burst.
+            if (step == LandStep.HOLD_FOR_SECOND && (!pad.crossHeld || pad.crossAt != landingPress ||
+                    !pad.axesCentered() || pad.triangleAt >= 0 || now - since > 1200L))
+                step = LandStep.SINGLE
+            if (separated && step == LandStep.HOLD_FOR_SECOND) {
+                step = LandStep.SECOND
+                since = now
+                burstCount = 0
+            }
             if (burstCount < BURST_PACKETS && now - since < ACTION) {
                 burstCount++
                 return TriggerOutput(phase,MotorCommand.LAND,progress=burstCount/BURST_PACKETS.toFloat(),
-                    remainingMs=remaining,landCause=landCause,landAttempt=attempt)
+                    remainingMs=remaining,landCause=landCause,landStep=step,landAttempt=attempt)
+            }
+            if (step == LandStep.HOLD_FOR_SECOND) {
+                separated = true
+                return TriggerOutput(phase,progress=1f,remainingMs=remaining,landCause=landCause,landStep=step,landAttempt=attempt)
             }
             enter(Phase.VERIFY, now)
         }
-        return TriggerOutput(phase,remainingMs=remaining,landCause=landCause,landAttempt=attempt)
+        return TriggerOutput(phase,remainingMs=remaining,landCause=landCause,landStep=step,landAttempt=attempt)
     }
 
     private fun timeLeft(now: Long) =

@@ -20,7 +20,7 @@ data class BenchStatus(
 )
 data class Picture(val bitmap: Bitmap, val whenMs: Long)
 
-/** No service, persistent socket, automatic reconnect or discovery. Session lifetime belongs to the Activity. */
+/** No service, persistent socket or discovery. Session lifetime belongs to the Activity. */
 internal class BenchLink(
     context: Context, tuning: Tuning, val axes: Boolean,
     val triggers: TriggerSession? = null,

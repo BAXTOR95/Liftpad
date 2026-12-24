@@ -80,12 +80,14 @@ class PreviewTest {
         val source = InputDevice.SOURCE_JOYSTICK
         val device = InputDeviceBuilder.newBuilder().setId(4).setName("Gamepad").setSources(source)
             .addMotionRange(MotionEvent.AXIS_Z, source, -1f, 1f, 0f, 0f, 0f)
+            .addMotionRange(MotionEvent.AXIS_RZ, source, -1f, 1f, 0f, 0f, 0f)
             .addMotionRange(MotionEvent.AXIS_RTRIGGER, source, 0f, 1f, 0f, 0f, 0f)
             .addMotionRange(MotionEvent.AXIS_BRAKE, source, 0f, 1f, 0f, 0f, 0f).build()
         val axes = MotionEvent.PointerCoords().apply {
             x = .25f
             y = -.75f
             setAxisValue(MotionEvent.AXIS_Z, -.5f)
+            setAxisValue(MotionEvent.AXIS_RZ, .6f)
             setAxisValue(MotionEvent.AXIS_RTRIGGER, .8f)
             setAxisValue(MotionEvent.AXIS_BRAKE, .1f)
         }
@@ -94,7 +96,7 @@ class PreviewTest {
             0, 0, 1f, 1f, 4, 0, source, 0)
         val pad = AndroidPad.read(event, device, Pad())
         event.recycle()
-        assertEquals(Pad(.25f,-.75f,-.5f,0f,.1f,.8f), pad)
+        assertEquals(Pad(.25f,-.75f,-.5f,.6f,.1f,.8f), pad)
         val mapped = Mixer.map(pad, Tuning())
         assertTrue(mapped.strafe > 0 && mapped.turn < 0 && mapped.forward > 0 && mapped.lift > 0)
     }
