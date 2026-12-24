@@ -97,9 +97,9 @@ internal class FeedTrace(
             zip.setLevel(1)
             textFile("summary.json", """
                 {
-                  "schema": 1, "app": "Liftpad Lab 0.10.0", "mode": "camera_only",
+                  "schema": 1, "app": "Liftpad Lab 0.10.1", "mode": "camera_only",
                   "request": "cc5a01820236b7", "control_packets": 0,
-                  "source_filter": "192.168.28.1", "local_udp_port": 7070,
+                  "source_filter": "${Wire.HOST}", "local_udp_port": ${Wire.HELLO_PORT},
                   "elapsed_ms": $elapsedMs, "stop_reason": "${end.name}",
                   "packets": ${entries.size}, "payload_bytes": $total, "min_size": $min, "max_size": $max,
                   "byte_3_is_04": $header4, "byte_3_is_0c": $header12, "jpeg_start_markers": $starts, "jpeg_end_markers": $ends,

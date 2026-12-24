@@ -1,24 +1,24 @@
-# Liftpad Lab 0.10.0
+# Liftpad Lab 0.10.1
 
 Liftpad Lab is a native Android app for a DualSense controller and the WiFiUFO camera drone. Use it for offline practice and motor testing with **all four propellers removed**. Never fly with this build. No reliable motor, altitude or touchdown feedback is available.
 
-The supplied APK updates the existing Lab app, including 0.9.0, using the same application ID (`io.baxtor.liftpad.lab`) and signing certificate. A local Android Studio build will generally use a different key. The original Liftpad 0.1.0 is a separate app.
+The supplied APK updates the existing Lab app, including 0.10.0, using the same application ID (`io.baxtor.liftpad.lab`) and signing certificate. A local Android Studio build will generally use a different key. The original Liftpad 0.1.0 is a separate app.
 
-## Changes in 0.10.0
+## Changes in 0.10.1
 
-* [Cross](#landing-behavior) sends one landing burst on a tap. Hold until **Release Cross** for two bursts separated by one neutral packet, as in the earlier three-run test.
-* With drone power off, circle the right stick at **Ready for Triangle** in practice. Check that the horizontal and vertical ranges both change. Circle resets the diagram.
-* [Right stick recovery](#right-stick-recovery) now supports both recorded channel ranges. You can select it while confirming the motors stopped. The diagram shows what the phone sent. Vertical travel can send full throttle.
-* [Optional e88pilot reconnect](#reconnect-once) tries one timed handshake after an emergency stop. It starts off. The default follows the observed RCFPVPro sequence without an automatic handshake.
-* [Save command log](#reading-the-report) exports a local CSV after a session. The file contains outbound command bytes and timing. Camera switching with **R1** stays the same.
+**Do not use live right stick recovery in previous versions.** Stick movement can start motors even with the takeoff flag clear. The app cannot infer motor state from the command log.
 
-The phone cannot verify what the drone received, whether the motors stopped or whether control returned. Bench use only.
+* Live recovery now sends only centered control packets after the emergency burst. A separate sender check rejects off-center commands outside an active run. Circle remains available for another emergency stop.
+* The right stick diagram is for offline practice. The stick check before Triangle stays local. The motor test requires a fresh Triangle hold to send another takeoff command.
+* [Reconnect once](#reconnect-once) still sends the startup request. Its effectiveness by itself is unknown. The optional e88pilot timing is off by default. A power cycle may be necessary.
+* The results show up to twelve completed runs and count any off-center control frames after emergency stops. [Save command log](#reading-the-report) exports local sends.
+* [Cross](#landing-behavior) is unchanged. Land remains unreliable. Use Circle immediately if a motor keeps turning.
 
 ## Manual motor test
 
 **Manual is the default.** Leave **Optional timed test** unchecked. With a healthy connection and the app in the foreground, elapsed time alone never requests landing or an emergency stop during a run. Stay with the drone and keep Circle within reach. The app cannot tell whether the motors are spinning.
 
-The count starts at the first takeoff request and restarts with each accepted Cross request. The motor check stays open until you confirm that all four motors are stationary, request an emergency stop or the app detects an interruption. The setup and idle limits apply before launch and after confirmation. The separate direction check has a 30 second limit to verify the motors again after movement.
+The count starts at the first takeoff request and restarts with each accepted Cross request. The motor check stays open until you confirm that all four motors are stationary, request an emergency stop or the app detects an interruption. The setup and idle limits apply before launch and after confirmation.
 
 For the earlier behavior, select **Optional timed test** when enabling the test. That session requests landing on Cross or at six seconds from takeoff, whichever comes first. The timer sends one landing burst. An unconfirmed timed run requests an emergency stop about five seconds after the first landing request. Each new session defaults to manual. Check the button label before you begin.
 
@@ -56,19 +56,19 @@ In **Triggers**, try the buttons under **Extra controls** with the drone powered
 
 ![Offline shortcuts and headless mode example](docs/headless.png)
 
-The [e88pilot Android encoder](https://github.com/Volonid/e88pilot/blob/ef6193643df43f785b6c6f99f30c675c9a03d813/e88pilot-android/app/src/main/java/com/e88pilot/app/control/E88Protocol.kt#L27-L58) uses 26 bytes and a second action field. Its calibration bit has the same value as emergency stop on this 14 byte model. The first three RCFPVPro recordings contained only action values 00 through 04. In the fourth recording the [older e88pilot flag table](https://github.com/Volonid/e88pilot/blob/dea7502fba49a659b8b6ba918e55d6306be16980/backend/protocols/cooingdv_rc_protocol_adapter.py#L54-L67) suggests three more labels. The inspector marks each as tentative. None of these extra flags is sent by Liftpad.
+The [e88pilot Android encoder](https://github.com/Volonid/e88pilot/blob/ef6193643df43f785b6c6f99f30c675c9a03d813/e88pilot-android/app/src/main/java/com/e88pilot/app/control/E88Protocol.kt#L27-L58) uses 26 bytes and a second action field. Its calibration bit has the same value as emergency stop on this 14 byte model. The [older e88pilot flag table](https://github.com/Volonid/e88pilot/blob/dea7502fba49a659b8b6ba918e55d6306be16980/backend/protocols/cooingdv_rc_protocol_adapter.py#L54-L67) suggests three more labels. The inspector marks each as tentative. None of these extra flags is sent by Liftpad.
 
-| Flag | Valid frames | Possible meaning |
-| --- | ---: | --- |
-| 08 | 30 | Roll or flip. B reached opposite extremes in two groups of 15. |
-| 10 | 233 | Headless mode, called Vientiane in the app. Stick channels also varied. |
-| 80 | 173 | Level calibration, called Correct. The channels were centered. |
+| Flag | Possible meaning |
+| --- | --- |
+| 08 | Roll or flip |
+| 10 | Headless mode, called Vientiane in the app |
+| 80 | Level calibration, called Correct |
 
 A recording shows the outbound messages. It cannot identify which buttons were touched, prove their effects or establish that the drone received them.
 
 ### Check a recording without connecting
 
-In offline practice tap **Inspect RCFPVPro recording…** and choose a local PCAPdroid file. Liftpad reads classic little endian PCAP with raw IP records and microsecond timestamps, up to 16 MiB and 100,000 records. It checks outbound IPv4 UDP controls from port 7060 and two specific camera messages from port 7070 to 192.168.28.1 port 7080. It ignores other traffic. It displays counts, first appearances relative to the first valid control and the ranges of channels A through D. A skipped frame is a matching control datagram with an incompatible length or a failed frame check.
+In offline practice tap **Inspect RCFPVPro recording…** and choose a local PCAPdroid file. Liftpad reads classic little endian PCAP with raw IP records and microsecond timestamps, up to 16 MiB and 100,000 records. It checks outgoing IPv4 UDP controls and two camera messages for the configured drone endpoint. It ignores other traffic. It displays counts, first appearances relative to the first valid control and the ranges of channels A through D. A skipped frame is a matching control datagram with an incompatible length or a failed frame check.
 
 Compare a recording of one known app action with an idle recording. An unmapped byte is a clue. Its meaning still requires a labeled action and an independent observation of the drone. The inspector never saves, uploads, replays or binds a recorded command. It cannot establish which physical axis moved.
 
@@ -80,7 +80,7 @@ Release the triggers and center both sticks. A tap of **Cross** sends one group 
 
 If any motor keeps turning or you are unsure, press **Circle** immediately. Do not wait for a retry or timer. A retry requires a fresh Cross press after the motor check appears. Presses during the original request never queue another one. Each retry invalidates the previous check, keeps lift centered and leaves the optional timed emergency deadline unchanged.
 
-The earlier capture contains 25 Land packets, one neutral and 25 more Land packets. The newer recording contains isolated groups of 24, 25 and 24 packets. Neither tells us how long the pilot held a button. The pilot confirmed three consecutive landings with paired bursts on 0.6.2. Paired bursts also failed on a later run. In 0.9.0 three single bursts failed on the first run. Both sequences are available for comparison. Counts alone cannot establish the reason for a failure.
+Both single and paired requests have sometimes failed. Identical sequences around a landing request can have different reported outcomes. A successful local send cannot establish delivery or motor response.
 
 ![Holding Cross for a second burst](docs/hold-land.png)
 ![Releasing Cross when the second burst starts](docs/release-land.png)
@@ -110,34 +110,16 @@ After a takeoff request, press **Circle** or tap the red button for an emergency
 
 1. Release the controls. Stay clear. If a motor keeps spinning or you are unsure, press Circle again and disconnect power when safe. Do not confirm.
 2. Check all four motors. If none ever moved, **All stayed off** records a failed start and ends the session. If they spun and all four are visibly still, choose **Motors spun, now all four stopped**. Between runs use **All four motors stopped**.
-3. If the light blinks rapidly after the motors stop, the blue **Spun, now stopped · Right stick** option combines the observation and selection in one tap in a default manual session. Between runs it reads **All stopped · Right stick**. It enables live controls. You can also choose **Right stick recovery** from the separate light check.
-4. After movement, release all controls. Confirm again only if all four motors are still. Press Circle immediately if any turn. End the session if unsure.
-5. If the rapid blinking has stopped, **No rapid blinking** returns to the local stick check. Another takeoff requires a separate stick movement, release and fresh Triangle hold. The camera and the light alone cannot establish motor readiness.
+3. Leave the sticks and triggers centered. If the LED still blinks rapidly, end the session or use **Reconnect once**. If any motor turns, press Circle immediately. End the test if unsure.
+4. If all four motors remain still and rapid blinking has stopped, **No rapid blinking** returns to the local stick check. Another takeoff requires a new stick movement, release and fresh Triangle hold. Camera frames and the light alone cannot establish readiness.
 
-#### Right stick recovery
-
-**Remove all propellers before power. Live stick input can start motors.** After the stationary check, center all controls. At the right stick prompt, move only the right stick in one smooth circle and let it center. No L1 hold is needed. Watch the motors. Use Circle immediately if any turn. The diagram and channel ranges reflect completed local sends. There is no automatic sweep or recording playback.
-
-An explicit selection with more than three seconds on the idle clock accepts one gesture, up to 40 packets or 1.6 seconds. Centering, conflicting input or a 160 ms gap in fresh stick samples ends the movement. Repeating requires another motor check and new selection. After a movement starts, a missing motor confirmation for 30 seconds triggers an emergency request and ends the test. This limit applies only to the post-stop movement check.
-
-| Recovery channel | Observed displacement from 128 across two RCFPVPro gestures | Liftpad 0.9.0 limit | Liftpad 0.10.0 limit |
-| --- | --- | --- | --- |
-| A, horizontal | −42 to +42 | ±42 | ±42 |
-| C, vertical | −112 to +127 | ±12 | ±127 |
-
-The vertical channel may control throttle. The expanded range applies only to this explicitly selected check. B and D stay at 128 and the action field stays zero. Normal R2 and L2 limits stay unchanged.
-
-The recorded gestures followed 64 and 25 centered frames and lasted 22 and 11 frames. Neither included a new startup message. Only the first included a later takeoff request. The last reported 0.9.0 gesture lasted 0.24 seconds with C at 128 throughout. These observations leave the effect of elapsed time, direction and movement amplitude unresolved.
-
-![Simulated direction check](docs/direction-check.png)
-![Simulated right stick gesture and channel ranges](docs/gesture.png)
-![Simulated options after the pilot checks the motors again](docs/fallback.png)
+Stick movement during the link check stays local. Recovery by right stick has triggered unexpected motor starts even without a takeoff command.
 
 #### Reconnect once
 
 In the default manual test, **Reconnect once** becomes available after you confirm the motors are still and at least 1.7 seconds have passed since the last emergency stop send. Leave the controls centered. This sends three copies of the startup request on the existing camera socket. After **Reconnect sent**, Liftpad sends centered controls for at least one second and 25 packets before the light check. A successful send cannot verify that the drone accepted the request.
 
-For a separate experiment, select **Optional e88pilot reconnect** before enabling a manual test. This adapts [e88pilot’s delayed handshake](https://github.com/Volonid/e88pilot/blob/ef6193643df43f785b6c6f99f30c675c9a03d813/backend/protocols/e88pro_rc_protocol_adapter.py#L77-L94). Liftpad keeps its captured 14-byte commands and 24 stop packets. It attempts the handshake once on the first control tick at least 1.7 seconds after the final stop send, even if the motor check is still open. Keep the controls centered. An input conflict at the deadline skips the automatic attempt. A new emergency supersedes a pending attempt. There are no periodic retries. Movement still requires a visual motor check and a separate pilot selection. Neither recovery option requests takeoff.
+For a separate experiment, select **Optional e88pilot reconnect** before enabling a manual test. This adapts [e88pilot’s delayed handshake](https://github.com/Volonid/e88pilot/blob/ef6193643df43f785b6c6f99f30c675c9a03d813/backend/protocols/e88pro_rc_protocol_adapter.py#L77-L94). Liftpad keeps its captured 14-byte commands and 24 stop packets. It attempts the handshake once on the first control tick at least 1.7 seconds after the final stop send, even if the motor check is still open. Keep the controls centered. An input conflict at the deadline skips the automatic attempt. A new emergency supersedes a pending attempt. There are no periodic retries. A handshake never sends movement or takeoff. It cannot verify that the motors are stationary.
 
 A timed test ends on emergency stop. A detected interruption after takeoff in either mode still triggers the emergency sequence and closes the session. Keeping sockets open cannot guarantee that the drone will accept another command.
 
@@ -162,11 +144,8 @@ The app counts decoded camera frames and successful local sends. After the test,
 | --- | --- |
 | Spins seen by pilot | Attempts marked as having spun and then stopped, divided by takeoff requests. An unconfirmed attempt or a report that the motors stayed off never adds to the numerator. |
 | Stopped after Land, After emergency | Counts the last action before the pilot reported a spin and stop. The app cannot measure which command caused it. |
-| Reconnect requests, Packets sent | Attempts and locally sent handshake copies on port 7070, separate from control totals. |
-| Direction packets, Still checks | Noncentered direction frames sent and separate pilot checks of stationary motors. Neither counts as lift or a launch. |
-| Right stick span | Time between first and last local movement sends in the most recent gesture, followed by the raw A and C ranges. Center is 128. |
-| Last stop to movement | Time from the last local emergency send to the start of the latest direction movement. |
-| No rapid blink reported after movement | Number of times the pilot reported no rapid blinking after the separate direction motor check. |
+| Reconnect requests, Packets sent | Attempts and locally sent handshake copies on the camera socket, separate from control totals. |
+| Controls after stop, Off center | Totals across all intervals after emergency stop and before a new takeoff. The first count covers ordinary action 00 packets. The second counts any whose axes differ from 128 and should remain zero. |
 | Last stop to reconnect | Elapsed time from the last stop packet to the latest reconnect request. |
 | No rapid blink reported after reconnect | Number of times the pilot selected the no rapid blinking option after a reconnect. |
 | Last lift to Land | Elapsed time between the last nonzero lift packet and the first landing packet, if lift was used. |
@@ -179,7 +158,7 @@ The app counts decoded camera frames and successful local sends. After the test,
 | Pilot stops, Between runs, Stop checks | Manual emergency requests that began sending, how many occurred after a confirmed run, and how many stop checks you confirmed. A repeated stop requires a fresh check. |
 | Startup to stick | Time from the camera request until the first stick check finishes. This includes the pilot's reaction time. |
 | Stick centered | Time from the first centered control until the first local right stick check finished. The app cannot see the LED. |
-| UDP | Local camera and control ports, followed by the destination port. Expected values are 7070, 7060 and 7080. |
+| UDP | Local camera and control ports, followed by the destination port. See the constants in `Wire` for the expected ports. |
 | Camera only, Centered | Time between the local startup send and first control, then between the first control and first takeoff request. Includes time spent waiting for the pilot. |
 | Takeoff, Land, Stop | Cumulative packet counts across all runs. Each action repeats over multiple packets. |
 | Longest gap | Maximum time between completed control sends, including stop packets. The target spacing is 40 ms. |
@@ -193,44 +172,40 @@ The app counts decoded camera frames and successful local sends. After the test,
 
 1. Disconnect the battery before removing all four propellers. Put the drone on a stable, level bench. Keep the original remote off and keep people, pets and loose objects clear. Make sure you can disconnect the battery safely without reaching over the motors. If you cannot, stay in Practice.
 2. Close RCFPVPro and PCAPdroid. Power on the drone and join its Wi-Fi. Open **Triggers**. Move a stick and release it. **Motor test** becomes available in the ready state. This separate test has two confirmations. Enabling the test starts the link. It does not request takeoff.
-3. Follow the [motor test sequence](#repeating-a-motor-test) above. If the light blinks rapidly or you are unsure, cancel setup with Circle or end the session between confirmed runs. The separate direction check is available only after a confirmed manual emergency stop.
+3. Follow the [motor test sequence](#repeating-a-motor-test) above. If the light blinks rapidly or you are unsure, cancel setup with Circle or end the session between confirmed runs.
 4. When finished, keep clear and disconnect power when safe. Save the command log or screenshot the summary before tapping **Practice offline**. Practice sends no Wi-Fi traffic.
 
 ![Simulated light prompt](docs/light-prompt.png)
 ![Simulated landing prompt](docs/landing-prompt.png)
 
-At the default 30% lift setting the trigger range spans 12 bench steps in each direction. Tune changes sensitivity. Simultaneous squeezes above the release threshold center the output. The motor test also centers the output after 400 ms without a fresh axis event, which can happen during a steady hold. Offline practice can display a held squeeze indefinitely. Key events never extend the freshness of the analog input. During a run the sticks never generate lateral or yaw commands. The optional post-stop direction check is separate. The action packets themselves keep all four channels centered.
+At the default 30% lift setting the trigger range spans 12 bench steps in each direction. Tune changes sensitivity. Simultaneous squeezes above the release threshold center the output. The motor test also centers the output after 400 ms without a fresh axis event, which can happen during a steady hold. Offline practice can display a held squeeze indefinitely. Key events never extend the freshness of the analog input. During a run the sticks never generate lateral or yaw commands. The action packets themselves keep all four channels centered.
 
 An interruption after takeoff ends the session. The sender attempts an emergency stop on detected controller removal, stale video, Wi-Fi change, loss of app focus, scheduling gaps or transmission errors. No packet delivery is guaranteed. An emergency stop can cut motor power in the air.
 
 ### Why the session changed
 
-The original app’s three recorded delays from camera startup to first control were about 3.71, 2.45 and 7.06 seconds. Version 0.4.3 used a fixed 7.06 seconds plus at least five seconds of neutral traffic. The new setup uses actual frame availability. The stick check measures pilot input only.
-
-One RCFPVPro capture shows an uninterrupted stream after an emergency command and a new takeoff request about 3.48 seconds after the last stop packet. In another recording, ordinary landing and takeoff bursts were separated by neutral controls. Neither recording establishes that a particular command was accepted. Earlier Liftpad sessions could fail on a second attempt. The cause of rapid blinking remains unknown. In a 0.6.2 bench test the pilot confirmed three consecutive Cross landings before pressing the emergency button. The next attempt failed before sending the startup packet. That result cannot tell us how the firmware handles a new request after an emergency stop. Version 0.6.3 kept a healthy manual link open to isolate this behavior.
-
-In a later bench test, five Cross requests produced 250 local landing sends during a single run. The pilot reported the motors continued spinning. After Circle, the camera was still live, the light blinked rapidly and the next takeoff request produced no visible motor response. The earlier summary counted stationary motor checks even when the motors never started. Version 0.6.4 separates these observations and pauses after emergency checks. The landing and emergency commands are unchanged. The cause of the missed landing and the loss of motor response remains unresolved. No flight testing is appropriate.
+Setup uses actual camera frame availability. The stick check measures pilot input only. A live camera can coexist with a loss of motor control. Manual mode keeps a healthy connection open between confirmed runs and requires a new check after an emergency stop. Reporting that motors never started counts as a failed start.
 
 ### Evidence for the command mapping
 
-The labeled PCAPdroid recording contains 1,370 14-byte control frames over 55.30 seconds. The first control frame is about 12.01 seconds into the file. All pass the existing packet check. The last launch burst starts at 48.28 seconds and the only emergency stop burst starts at 50.66 seconds, both relative to the first control frame. The capture contains outbound commands without drone feedback.
+Outgoing RCFPVPro packets provide reference values for tests. The app cannot read a motor acknowledgement.
 
-| Action field | Observed frames | How the trigger test uses it |
-| --- | ---: | --- |
-| 00 | 828 | Ordinary input or centered controls |
-| 01 | 267 | Takeoff request |
-| 02 | 241 | Landing request |
-| 03 | 10 | Overlapping requests, excluded |
-| 04 | 24 | Emergency stop request |
+| Action field | How the trigger test uses it |
+| --- | --- |
+| 00 | Ordinary input or centered controls |
+| 01 | Takeoff request |
+| 02 | Landing request |
+| 03 | Overlapping requests, excluded |
+| 04 | Emergency stop request |
 
-The counts represent repeated packets. They cannot identify individual taps. All 532 single-action frames match the trigger encoder byte for byte. Separate [RCFPVPro protocol notes from Lucien Loiseau](https://marlinski.org/2026/12/13/bumblebee-toy-drones-3d-mapping.html) describe the same action fields on another 14-byte model. They give a different vertical-channel assignment. This build preserves the prior Tune choice. Physical behavior still needs verification.
+[RCFPVPro protocol notes from Lucien Loiseau](https://marlinski.org/2026/12/13/bumblebee-toy-drones-3d-mapping.html) describe the same action fields on another 14-byte model. They give a different vertical-channel assignment. This build preserves the prior Tune choice. Physical behavior still needs verification.
 
 ## Live view
 
 1. With the battery disconnected, remove all four propellers. Keep the original remote off. Put the drone on a level surface and keep clear of its motors.
 2. Close the other drone apps and PCAPdroid. Power the drone on. Join its Wi-Fi network and keep the connection when Android reports no internet.
 3. Open **Camera check**. Confirm the propellers are off, then tap **Live view**. A controller is optional. The app sends one camera startup request. It sends a camera switch request only when you press the button or R1 during a fresh live feed. It sends no flight commands and collects no exportable sample in this mode.
-4. With a fresh image, press **R1 · Switch** once and check the scene. The app shows a request count. The candidate message appeared six times on the video socket in the latest recording. Liftpad discards incomplete frames and resets its decoder after sending it. A new request needs a fresh image and a 1.5 second pause. There is no reliable lens ID. The separate Bench test still uses R1 for limited output when explicitly enabled.
+4. With a fresh image, press **R1 · Switch** once and check the scene. The app shows a request count. Liftpad discards incomplete frames and resets its decoder after sending it. A new request needs a fresh image and a 1.5 second pause. There is no reliable lens ID. The separate Bench test still uses R1 for limited output when explicitly enabled.
 5. The image starts turned 180° for this camera. Tap **Rotate 180°** to change it. Liftpad remembers this setting for Live view, Camera check and the bench preview. Rotate your phone for a larger view. The badge indicates whether the image is current. If 600 ms pass without a fresh decoded image, the picture clears. Incoming video can be intermittent. Never use this feed for flight.
 6. Tap **Stop view** and disconnect the drone battery. The viewer also stops when the app loses focus, the Wi-Fi network changes, or ten seconds elapse without a packet from the drone.
 
@@ -248,7 +223,7 @@ Use **Camera check** on the main screen for this test. No controller or packet c
 
 ### Reading the results
 
-Packets counts UDP datagrams from the expected drone address on local port 7070. Avg KiB/s uses payload bytes divided by elapsed time. The graph shows relative bytes in 250 ms intervals. Frames counts actual successful image decodes. Format hints use byte patterns and can be wrong. The preview tries complete JPEG payloads and ordered four-byte header fragments, including alternative type bytes and sequence numbers starting at zero or one. A camera response does not establish that the drone understands flight commands.
+Packets counts UDP datagrams from the expected drone address on the camera socket. Avg KiB/s uses payload bytes divided by elapsed time. The graph shows relative bytes in 250 ms intervals. Frames counts actual successful image decodes. Format hints use byte patterns and can be wrong. The preview tries complete JPEG payloads and ordered four-byte header fragments, including alternative type bytes and sequence numbers starting at zero or one. A camera response does not establish that the drone understands flight commands.
 
 The camera check stops on request, loss of focus, network change, a socket error, or the first of ten seconds, 4,096 datagrams and 6 MiB of payload. Packets are saved whole. The ZIP contains `summary.json`, `packets.csv`, `payloads.bin` and `README.txt`. The CSV records relative microseconds, source port, payload offset, byte length and possible JPEG marker locations. Only incoming payload bytes go into the binary file. It is not a system traffic capture. A cloud folder in Android's file picker can sync any file you choose to save there.
 
@@ -277,7 +252,7 @@ The default is 30% per axis, with a 10% stick dead zone and 4% trigger dead zone
 
 1. Close RCFPVPro fully so the two local UDP ports are free. Turn the original remote off. Power the drone on a level bench, connect the phone to the drone Wi-Fi and keep the connection even though Android reports no internet. Do not run a VPN packet capture during this test.
 2. Select **Bench test** and read the prompts. Confirm the propellers are off. Leave **Allow limited stick output with R1** unchecked. Start the test. After the single startup packet, all controls stay centered. Even centered packets can affect the drone's state.
-3. Watch the status. “Sent” counts local control sends. “RX” counts datagrams from the drone address on port 7070. “Frames” counts decoded JPEGs. A rising sent count alone cannot establish delivery. Zero RX does not prove that controls failed. If a picture appears, stale frames disappear after 600 ms. Bench mode does not record packets. Use Camera check for an export.
+3. Watch the status. “Sent” counts local control sends. “RX” counts datagrams from the drone address on the camera socket. “Frames” counts decoded JPEGs. A rising sent count alone cannot establish delivery. Zero RX does not prove that controls failed. If a picture appears, stale frames disappear after 600 ms. Bench mode does not record packets. Use Camera check for an export.
 4. Tap **Stop test**. Circle also ends the session on a recognized controller. The app attempts three final neutral packets and closes both sockets. Neither action guarantees that the motors stop. Disconnect the battery. Record the final counts and any LED changes.
 5. An optional separate test allows small physical controller inputs. Only enable it after checking neutral with all propellers still removed. Center both sticks, release the triggers, press R1 and wait for “Limited output.” Immediately move one axis gently, then let go of R1. The sender permits at most 12 counts either side of 128 for up to two seconds per press. It centers earlier if Android stops reporting changes for 400 ms, which can happen while holding a steady input. Release R1 and re-center before another test. Touch preview cannot drive the drone.
 
@@ -289,32 +264,34 @@ Open this directory in Android Studio with JDK 17, Android SDK Platform 35 and B
 
 On Windows, run `gradlew.bat :app:assembleDebug :app:testDebugUnitTest`. On macOS or Linux, run `./gradlew :app:assembleDebug :app:testDebugUnitTest`. The APK appears in `app/build/outputs/apk/debug/`. Gradle 8.11.1, AGP 8.9.2, Kotlin 2.1.10, minSdk 26, targetSdk 35. Sony lists Android 12 or newer for DualSense support.
 
-`RepeatSessionTest.kt` exercises Cross retries, stale confirmations, interrupted retries, a late Cross press in both modes, a simulated minute before landing, delayed pilot confirmation, two runs on a single loopback connection, new input requirements, missed timed confirmations, loss of video, interruptions, send failures and the emergency path. `TriggerReplayTest.kt` replays synthetic inputs based on previous reports, including explicit cancellations at the earlier stop times. The manual stop tests also replay three consecutive landings, compare a clean exit with a stop between runs, check repeated stops and verify a new deliberate launch on the same loopback sockets. They also model five landing requests followed by emergency stop, a rapid blink report with video still live, a failed start, stale choices and interruption during the light check. Reconnect tests check the delay, exact startup bytes and ports, neutral controls, stale replies, a second emergency during the burst, send errors and deliberate restart. `PracticeExtrasTest.kt` checks the offline controls and recording reader. The direction tests cover held controls, right versus left input, a short gesture followed by a fresh selection, interrupted movement, stale checks, another stop, both Tune choices and a new deliberate launch. A two-run simulation uses reported stop and landing times, checks the right stick packets and verifies the optional handshake without a third takeoff. The camera test checks the exact request on the same socket and prevents joining fragments across cameras. These tests cannot simulate the drone’s firmware or the physical motors.
+`RepeatSessionTest.kt` exercises Cross retries, stale confirmations, interrupted retries, a late Cross press in both modes, a simulated minute before landing, delayed pilot confirmation, two runs on a single loopback connection, new input requirements, missed timed confirmations, loss of video, interruptions, send failures and the emergency path. `TriggerReplayTest.kt` replays synthetic inputs based on previous reports, including explicit cancellations at the earlier stop times. The manual stop tests also replay three consecutive landings, compare a clean exit with a stop between runs, check repeated stops and verify a new deliberate launch on the same loopback sockets. They also model five landing requests followed by emergency stop, a rapid blink report with video still live, a failed start, stale choices and interruption during the light check. Reconnect tests check the delay, exact startup bytes and ports, neutral controls, stale replies, a second emergency during the burst, send errors and deliberate restart. `PracticeExtrasTest.kt` checks the offline controls and recording reader. The recovery tests check centered output before and after reconnect, stale button input, emergency preemption and a later deliberate launch. The camera test checks the exact request on the same socket and prevents joining fragments across cameras. These tests cannot simulate the drone’s firmware or the physical motors.
 
-Tests use loopback UDP for the camera request and response and the motor sequence (127.0.0.1 on ports 7060, 7070 and 7080), simulated Android views for the document picker, and synthetic image fragments. They also cover the packet format, malformed frames, independent controls, dead zones, proportional trigger mixing, bounded output, timeout and release behavior, camera fragment handling and Android UI behavior. The optional capture tests read the original PCAPdroid files from an absolute directory specified by the environment variable `LIFTPAD_CAPTURES`. These tests skip if the variable is unset. The labeled test uses PCAPdroid_22_Dec_20_07_51.pcap. For the additional dual camera regression, set `LIFTPAD_DUAL_CAMERA_CAPTURE` to the absolute path to that recording, regardless of file extension. The dual camera test also compares all three isolated Land windows and 50 centered packets before and after each one. Because PCAP contains no button timestamps, it tries each millisecond within a sender tick for a tap and a short press. The older capture checks the complete held Cross sequence. The dual camera tests infer normalized stick samples from the recorded fields and compare all 33 movement packets, surrounding neutral frames and CSV output over local UDP. This verifies packet encoding and ordering. It cannot prove what the drone will do. Raw captures stay out of the project. To save Robolectric renders set `LIFTPAD_SCREENSHOTS` to an existing directory before running tests with `--rerun-tasks`.
+Tests use local UDP loopback, simulated Android views and synthetic image fragments. Optional regression tests use local files. Keep all recordings outside the repository. These tests skip when their corresponding environment variables are unset.
+
+| Variable | Local test data |
+| --- | --- |
+| `LIFTPAD_CAPTURES` | Directory with the original test fixtures under generic names. Use `controls.pcap` for the first capture, `ordered.pcap` for the ordered axes, `actions.pcap` for labeled actions and `Liftpad-camera.zip` for the camera replay. |
+| `LIFTPAD_DUAL_CAMERA_CAPTURE` | Absolute path to the dual camera recording. The tests compare tap and short press behavior and use recorded input for display and neutral output checks. |
+| `LIFTPAD_PREVIOUS_CSV` | Absolute path to a private 0.10.0 command log with stick movement after a stop. Reconstructed inputs must produce only centered controls in recovery on the local receiver and in the new log. |
+| `LIFTPAD_SCREENSHOTS` | Existing output directory for simulated screen captures. Use `--rerun-tasks` to regenerate them. |
 
 ## What the captures establish
 
-The first two recordings each contain one seven-byte startup message from UDP 7070 and a stream of 14-byte controls from UDP 7060 to 192.168.28.1 port 7080. The first control packets followed the startup request by 3.710 and 2.449 seconds respectively. During Bench test, the app targets a 40 ms interval. It selects a Wi-Fi network with an IPv4 address on 192.168.28.0/24 and gateway 192.168.28.1, then binds each socket to that network and address. It does not request location or inspect SSIDs. Confirm the network by hand. The address checks alone cannot authenticate a device.
+The drone uses separate sockets for the startup request and control stream. The app binds each one to the Wi-Fi network that matches the expected gateway and subnet. See `Wire` and `DroneWifi` for the network configuration. Bench test targets a 40 ms interval. Confirm the network by hand. The address checks alone cannot authenticate a device.
 
 The four bytes at zero-based offsets 6 through 9 are called A, B, C and D. All four initially centered at 128 in the ordered recording. Assuming the requested sequence, A follows right stick horizontal, B left stick vertical, C right stick vertical and D left stick horizontal in the stock app. Liftpad maps these to strafe, height, forward and turn by default. Earlier assumptions about which vertical field means height conflict with this observation. The original Bench test always keeps the action byte at offset 10 clear. The separately confirmed motor test uses the actions documented above. The packet XOR at offset 11 covers offsets 6 through 10.
-
-| Capture | Control frames | Checksum exceptions | Ordinary frames reproduced byte for byte |
-| --- | ---: | ---: | ---: |
-| First | 1,761 | 3 | 1,604 |
-| Ordered | 2,658 | 0 | 2,408 |
 
 An ordinary frame has a zero action byte and a matching checksum. The other valid frames have action flags. The tests check their integrity without replaying the actions. Both recordings lack inbound camera packets. The original receiver followed the four-byte header documented by [e88pilot](https://github.com/Volonid/e88pilot). That project describes a different control frame length.
 
 ### Camera image correction in 0.3.1
 
-The ten second WiFiUFO sample contains 395 datagrams from port 7070. All carry type 0x04. The app sends zero flight controls during this check. The first release that showed this video could count an image as decoded even if it contained broad colored bands. Android can return a bitmap with incorrect pixels after a JPEG error.
+The app sends zero flight controls during this check. The first release that showed this video could count an image as decoded even if it contained broad colored bands. Android can return a bitmap with incorrect pixels after a JPEG error.
 
 For the recorded 640 × 480 JFIF layout, the receiver corrects one inverted byte per fragment before decoding. It uses the frame number, fragment number and actual packet length. The last fragment is usually shorter than the others. The receiver also checks for unexpected JPEG markers inside this single scan. This handling is limited to type 0x04 with a matching full first packet and JPEG layout. The separate 0x0C path keeps its original behavior. The original UDP payloads in a diagnostic ZIP stay unchanged. Rotation happens only in the display layer.
 
 The receiver tracks up to four interleaved images, checks consecutive fragment numbers and rejects late or incomplete images. It limits decoding to 30 attempts per second. All three preview screens use the same assembler. An optional 640 × 480 fallback can retry a single header discrepancy after two matching successful decodes in the same session.
 
-In the offline Android replay, 52 images started and 44 had a complete set of packets. All 44 decoded at 640 × 480. The replay test checks row differences on this specific flat scene to catch banding. Live pictures have no such scene restriction. A gap between incoming packets reached 1.78 seconds. Missing data can still cause pauses. These tests do not measure live latency or establish performance on the phone.
+The offline replay checks row differences on a controlled flat scene to catch banding. Live pictures have no such scene restriction. Missing data can still cause pauses. These tests do not measure live latency or establish performance on the phone.
 
 The private sample and signing key are excluded from this project. The optional replay test looks for the original `Liftpad-camera.zip` in `LIFTPAD_CAPTURES`. Other captures may have different content and packet counts. The game reference concerns the control layout only.
 
@@ -326,8 +303,8 @@ All production Kotlin files are under `app/src/main/java/io/baxtor/liftpad/`.
 * `PracticeExtras.kt` handles offline button previews.
 * `ControlRecording.kt` reads local PCAPdroid files and summarizes control fields.
 * `TriggerCycle.kt` implements the input gestures, optional time limits and mutually exclusive command encoding.
-* `DirectionCheck.kt` limits each explicitly selected right stick gesture after a motor check.
-* `StickTraceView.kt` displays the latest completed recovery sends.
+* `DirectionCheck.kt` converts offline right stick input into display points.
+* `StickTraceView.kt` draws the right stick path in offline practice only.
 * `CommandTrace.kt` buffers recent outbound commands and writes the optional CSV.
 * `StickCheck.kt` recognizes a new right stick movement and release with the other controls centered.
 * `TriggerSession.kt` owns the live session, per-run safety checks, pilot confirmations, manual stop checks and emergency shutdown on faults.

@@ -11,10 +11,10 @@ internal enum class CycleMode { MANUAL, TIMED, PRACTICE }
 internal enum class Phase {
     WAITING, CAMERA, NEUTRAL, CHECK_STICK, RECENTER, CENTER, READY, HOLD_TRIANGLE,
     START, ACTIVE, LAND, VERIFY, STANDBY, STOPPING, CHECK_STOP, CHECK_LINK,
-    RECONNECTING, WAIT_DIRECTION, DIRECTION, VERIFY_DIRECTION, RECHECK_LINK, STOP, DONE;
+    RECONNECTING, RECHECK_LINK, STOP, DONE;
 
     val linkChoice get() = this == CHECK_LINK || this == RECHECK_LINK
-    val idleExit get() = linkChoice || this == RECONNECTING || this == STANDBY || this == WAIT_DIRECTION
+    val idleExit get() = linkChoice || this == RECONNECTING || this == STANDBY
 }
 
 internal enum class StopOrigin(val label: String) { CIRCLE("Circle"), BUTTON("Stop button") }
@@ -38,17 +38,28 @@ internal data class TriggerOutput(
     val landStep: LandStep = LandStep.SINGLE,
     val stopId: Int = 0,
     val stopOrigin: StopOrigin? = null,
-    val directionReady: Boolean = false,
-    val directionChecked: Boolean = false,
-    val directionAttempt: Int = 0,
     val handshakeSent: Boolean = false,
     val autoPending: Boolean = false,
-    val lastGesture: String = "",
-    val gesture: List<Channels> = emptyList(),
     val reconnectWaitMs: Long = 0
 ) {
-    // A new right stick gesture or one handshake needs a fresh stationary check.
+    // A manual handshake requires a fresh stationary check.
     val canTryRecovery get() = phase.linkChoice && !handshakeSent && !autoPending
+
+    // Final check at the live sender. An ordinary action byte alone is insufficient:
+    // a deflected channel can spin a motor even with action 00.
+    fun sessionPacket(inRun: Boolean): ByteArray {
+        if (!inRun) {
+            check(command == MotorCommand.NONE || command == MotorCommand.STOP)
+            check(channels == Channels())
+        }
+        if (channels != Channels()) {
+            check(phase == Phase.ACTIVE && channels.a == 128 && channels.d == 128)
+            check(channels.b in 116..140 && channels.c in 116..140)
+            check(channels.b == 128 || channels.c == 128)
+        }
+        check(command != MotorCommand.TAKEOFF || phase == Phase.START)
+        return packet()
+    }
 
     fun packet(): ByteArray {
         require(command == MotorCommand.NONE || channels == Channels())

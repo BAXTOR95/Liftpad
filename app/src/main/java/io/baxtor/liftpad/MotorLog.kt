@@ -37,22 +37,8 @@ internal class MotorLog {
     private var pilotStops = 0
     private var betweenStops = 0
     private var checkedStops = 0
-    private var directionOpen = false
-    private var directionChecks = 0
-    private var directionPackets = 0
-    private var directionLights = 0
-    private var directionDelay = ""
-    private var directionMinA = 128
-    private var directionMaxA = 128
-    private var directionMinC = 128
-    private var directionMaxC = 128
-    private var directionLast = -1L
-    private var directionFirst = -1L
-    private var gestureCount = 0
-    private val gestures = ArrayDeque<String>()
-    var lastGesture = ""
-        private set
-    private var gesturePackets = 0
+    private var afterStopControls = 0
+    private var afterStopDeflections = 0
     private var reconnects = 0
     private var automaticRequests = 0
     private var reconnectPackets = 0
@@ -98,6 +84,10 @@ internal class MotorLog {
         previous = at
         total++
         if (source != 7060 || dest != 7080 || !Wire.valid(data)) { different++; return }
+        if (lastStop >= 0 && data[10].toInt() == 0) {
+            afterStopControls++
+            if ((6..9).any { data[it] != 128.toByte() }) afterStopDeflections++
+        }
         val isLand = data.contentEquals(reference[2])
         if (isLand && !previousLand) landCounts.add(0)
         previousLand = isLand
@@ -136,34 +126,13 @@ internal class MotorLog {
                 land++
             }
             data.contentEquals(reference[3]) -> {
-                endGesture()
                 if (stopTime < 0) stopTime = at
                 lastStop = at
                 stopFrames = decodedFrames
                 stop++
                 if (launch >= 0 && observed < 0) runStops++
             }
-            directionOpen && observed >= 0 && data[10].toInt() == 0 &&
-                data[7] == 128.toByte() && data[9] == 128.toByte() &&
-                (data[6].toInt() and 255) in 86..170 && (data[8].toInt() and 255) in 1..255 -> {
-                val a = data[6].toInt() and 255
-                val c = data[8].toInt() and 255
-                if (directionLast < 0) {
-                    directionFirst = at
-                    directionMinA = a
-                    directionMaxA = a
-                    directionMinC = c
-                    directionMaxC = c
-                    directionDelay = delay(lastStop,at)
-                }
-                directionMinA = minOf(directionMinA,a)
-                directionMaxA = maxOf(directionMaxA,a)
-                directionMinC = minOf(directionMinC,c)
-                directionMaxC = maxOf(directionMaxC,c)
-                gesturePackets++
-                directionPackets++
-                directionLast = at
-            }
+            lastStop >= 0 -> different++
             observed >= 0 -> different++
             // After launch a partial trigger may change one height field by up to 12.
             data[10].toInt() != 0 || launch < 0 || data[6] != 128.toByte() || data[9] != 128.toByte() ||
@@ -184,31 +153,6 @@ internal class MotorLog {
         if (observed >= 0) betweenStops++
         lastStopOrigin = source
     }
-
-    fun noteDirection() {
-        directionOpen = true
-        gesturePackets = 0
-        directionLast = -1L
-        lastGesture = ""
-    }
-
-    fun endGesture() {
-        if (!directionOpen) return
-        directionOpen = false
-        if (gesturePackets == 0) return
-        gestureCount++
-        val axes = "A $directionMinA–$directionMaxA   ·   C $directionMinC–$directionMaxC"
-        lastGesture = "$gesturePackets packets   ·   $axes"
-        if (gestures.size == 3) gestures.removeFirst()
-        gestures.addLast("Move $gestureCount   ·   +$directionDelay   ·   $lastGesture")
-    }
-
-    fun noteDirectionCheck() {
-        directionOpen = false
-        directionChecks++
-    }
-
-    fun noteDirectionLight() { directionLights++ }
 
     fun noteReconnect(at: Long, automatic: Boolean = false) {
         if (automatic) automaticRequests++
@@ -245,14 +189,18 @@ internal class MotorLog {
             neutralBeforeLand + restart
     }
 
+    private fun rememberRun(entry: String) {
+        if (history.size == 12) history.removeFirst()
+        history.addLast(entry)
+    }
+
     fun confirmStationary(at: Long) {
         if (launch < 0 || landTime < 0 || observed >= 0) return
         observed = at
         confirmations++
         landChecks++
-        if (history.size == 3) history.removeFirst()
         val repeated = if (landCounts.size > 1) "   ·   ${landCounts.size} bursts" else ""
-        history.addLast("Run $cycles   ·   ${landCause?.label ?: "Land"} +${delay(launch,landTime)}$repeated\n" +
+        rememberRun("Run $cycles   ·   ${landCause?.label ?: "Land"} +${delay(launch,landTime)}$repeated\n" +
             "Checked +${delay(launch,at)}    ·    Land to check  ${delay(landTime,at)}\n" + runPackets())
     }
 
@@ -263,9 +211,8 @@ internal class MotorLog {
         if (observed < 0) {
             observed = at
             confirmations++
-            if (history.size == 3) history.removeFirst()
             val landInfo = if (landTime < 0) "" else "    ·    Land +${delay(launch,landTime)}"
-            history.addLast("Run $cycles   ·   Emergency stop +${delay(launch,stopTime)}$landInfo\n" +
+            rememberRun("Run $cycles   ·   Emergency stop +${delay(launch,stopTime)}$landInfo\n" +
                 "Checked +${delay(launch,at)}    ·    ${lastStopOrigin?.label}\n" + runPackets())
         }
         stopTime = -1L
@@ -278,8 +225,7 @@ internal class MotorLog {
         observed = at
         if (stopTime >= 0) checkedStops++
         val stopInfo = if (stopTime >= 0) "\nEmergency stop +${delay(launch,stopTime)}" else ""
-        if (history.size == 3) history.removeFirst()
-        history.addLast("Run $cycles   ·   No spin reported$stopInfo\n" + runPackets())
+        rememberRun("Run $cycles   ·   No spin reported$stopInfo\n" + runPackets())
         stopTime = -1L
     }
 
@@ -304,15 +250,7 @@ internal class MotorLog {
                 if (pilotStops > 0) {
                     append("Pilot stops  $pilotStops    ·    Between runs  $betweenStops\n")
                     append("Stop checks  $checkedStops    ·    Last via ${lastStopOrigin?.label}\n")
-                    if (directionPackets > 0) {
-                        append("Direction packets  $directionPackets   ·   Still checks  $directionChecks\n")
-                        if (gestures.size > 1) gestures.dropLast(1).forEach { append("$it\n") }
-                        if (directionLast >= 0) {
-                            append("Last stop to movement  $directionDelay\n")
-                            append("Right stick span  ${delay(directionFirst,directionLast)}   ·   A $directionMinA–$directionMaxA   ·   C $directionMinC–$directionMaxC\n")
-                        }
-                        append("No rapid blink reported after movement  $directionLights\n")
-                    }
+                    append("Controls after stop  $afterStopControls    ·    Off center  $afterStopDeflections\n")
                     if (reconnects > 0) {
                         if (automaticRequests > 0) append("Automatic reconnects  $automaticRequests\n")
                         append("Reconnect requests  $reconnects    ·    Packets sent  $reconnectPackets\n")

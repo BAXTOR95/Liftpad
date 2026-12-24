@@ -92,7 +92,7 @@ class CaptureTest {
     @Test fun labeledActions() {
         val dir = System.getenv("LIFTPAD_CAPTURES")
         assumeTrue(dir != null)
-        val path = File(dir,"PCAPdroid_22_Dec_20_07_51.pcap")
+        val path = File(dir,"actions.pcap")
         assumeTrue(path.isFile)
         val times = mutableListOf<Long>()
         val controls = inspect(path,1370,0,828) { times.add(it) }
@@ -160,8 +160,8 @@ class CaptureTest {
     @Test fun localCaptures() {
         val dir = System.getenv("LIFTPAD_CAPTURES")
         assumeTrue(dir != null)
-        inspect(File(dir,"PCAPdroid_22_Dec_15_04_22.pcap"),1761,3,1604)
-        inspect(File(dir,"PCAPdroid_22_Dec_15_18_41.pcap"),2658,0,2408)
+        inspect(File(dir,"controls.pcap"),1761,3,1604)
+        inspect(File(dir,"ordered.pcap"),2658,0,2408)
     }
 
     @Test fun dualCameraSessionIdentifiesDistinctStopWindowsWithoutInferringAxis() {
@@ -210,7 +210,7 @@ class CaptureTest {
         assertEquals(listOf(24,25,24),sizes)
     }
 
-    @Test fun bothNormalizedRightStickGesturesMatchEveryRecordedMovementByte() {
+    @Test fun bothRecordedGesturesMapToOfflineDisplayPointsOnly() {
         val controls = dualCameraControls()
         val neutral = Wire.frame(Channels())
         val ends = controls.indices.filter { i ->
@@ -227,9 +227,7 @@ class CaptureTest {
                 val at = (us-controls[stop].first)/1000
                 if (j !in start until start+count) {
                     assertArrayEquals(neutral,p)
-                    val result = gate.next(at,Sample(Pad(),at))
-                    assertEquals(if (j<start) Phase.WAIT_DIRECTION else Phase.VERIFY_DIRECTION,result.phase)
-                    assertArrayEquals(neutral,result.packet())
+                    assertNull(gate.next(at,Sample(Pad(),at)))
                     continue
                 }
                 // Reconstruct normalized stick positions from the two observed fields.
@@ -237,12 +235,7 @@ class CaptureTest {
                 val x = (p[6].toInt() and 255)-128
                 val y = (p[8].toInt() and 255)-128
                 val sample = Sample(Pad(rightX=x/42f,rightY=-y/127f),at)
-                val out = gate.next(at,sample)
-                assertEquals(Phase.DIRECTION,out.phase)
-                assertEquals(out.channels,gate.recheck(at,sample))
-                val frame = out.packet()
-                assertTrue(Wire.valid(frame))
-                assertArrayEquals("direction trace ${index+1} at $j",p,frame)
+                assertEquals(PreviewPoint(128+x,128+y),gate.next(at,sample))
             }
         }
     }

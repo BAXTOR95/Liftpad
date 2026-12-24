@@ -139,4 +139,35 @@ class MotorLogTest {
         assertTrue(report.contains("Takeoff  1"))
         assertTrue(report.contains("Stop  0"))
     }
+
+    @Test fun fourRunReportKeepsFirstRunAndFlagsUnexpectedMovementAfterStop() {
+        val log = MotorLog()
+        log.record(0,7070,7080,Wire.hello())
+        var now = 0L
+        fun send(command: MotorCommand, axes: Channels = Channels()) {
+            now += 40
+            log.record(now,7060,7080,TriggerOutput(Phase.READY,command,axes).packet())
+        }
+        repeat(4) { run ->
+            send(MotorCommand.TAKEOFF)
+            if (run < 2) {
+                send(MotorCommand.LAND)
+                log.noteLandingRequest(1,LandCause.CROSS)
+                log.confirmStationary(now)
+            } else {
+                log.noteEmergency(StopOrigin.CIRCLE)
+                send(MotorCommand.STOP)
+                log.confirmEmergency(now)
+                send(MotorCommand.NONE)
+            }
+        }
+        val report = log.summary(0)
+        for (i in 1..4) assertTrue(report,"Run $i " in report)
+        assertTrue(report,"Controls after stop  2    ·    Off center  0" in report)
+        assertTrue(report,"Mismatches  0" in report)
+        // Inject a bad packet into the logger alone. It must flag even an action 00.
+        send(MotorCommand.NONE,Channels(a=170,c=249))
+        val unexpected = log.summary(0)
+        assertTrue(unexpected,"Off center  1" in unexpected && "Mismatches  1" in unexpected)
+    }
 }

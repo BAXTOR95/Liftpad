@@ -6,17 +6,17 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.view.View
 
-/** Plot offline samples or completed local sends, including those between UI ticks. */
+/** Offline practice only. Preview points cannot be sent through the motor link. */
 internal class StickTraceView(context: Context) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val line = Path()
     private val dp = resources.displayMetrics.density
-    private var points = emptyList<Channels>()
+    private var points = emptyList<PreviewPoint>()
     private var axes = listOf("Horizontal", "Vertical")
 
     init { contentDescription = "Waiting for right stick movement" }
 
-    fun show(trace: List<Channels>) {
+    fun show(trace: List<PreviewPoint>) {
         if (trace === points) return
         points = trace
         fun range(name: String, values: List<Int>): String {

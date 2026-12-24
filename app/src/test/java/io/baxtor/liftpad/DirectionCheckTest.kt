@@ -6,22 +6,22 @@ import org.junit.Test
 class DirectionCheckTest {
     private val move = Pad(rightX=1f,rightY=.5f)
     private fun arm() = DirectionCheck(10).apply {
-        assertTrue(next(80,Sample(Pad(),0)).directionReady)
+        assertNull(next(80,Sample(Pad(),0)))
     }
 
-    @Test fun onlyAFreshRightStickGestureAfterCenterEnablesMovement() {
+    @Test fun onlyAFreshRightStickGestureAfterCenterDrawsAPoint() {
         val gate = DirectionCheck(10)
-        assertFalse(gate.next(80,Sample(move,75)).directionReady)
-        assertEquals(Channels(),gate.next(120,Sample(move,120)).channels)
-        assertEquals(Channels(),gate.next(160,Sample(Pad(),160)).channels)
+        assertNull(gate.next(80,Sample(move,75)))
+        assertNull(gate.next(120,Sample(move,120)))
+        assertNull(gate.next(160,Sample(Pad(),160)))
         for (s in listOf(Sample(move,125),Sample(move,650),Sample(move,50),Sample(move,400),
             Sample(move,600,conflictAt=575),Sample(Pad(leftX=1f),600,550),
             Sample(Pad(rightX=.19f),600))) {
-            assertEquals(Channels(),arm().next(600,s).channels)
+            assertNull(arm().next(600,s))
         }
-        assertEquals(Channels(a=170,c=65),gate.next(200,Sample(move,200)).channels)
-        assertEquals(Channels(a=86),arm().next(200,Sample(Pad(rightX=-1f,rightY=.03f),200)).channels)
-        assertEquals(Channels(c=255),arm().next(200,Sample(Pad(rightY=-1f),200)).channels)
+        assertEquals(PreviewPoint(170,65),gate.next(200,Sample(move,200)))
+        assertEquals(PreviewPoint(86,128),arm().next(200,Sample(Pad(rightX=-1f,rightY=.03f),200)))
+        assertEquals(PreviewPoint(128,255),arm().next(200,Sample(Pad(rightY=-1f),200)))
     }
 
     @Test fun boundedChannelsAndNoReentryEvenWithANewGesture() {
@@ -29,45 +29,46 @@ class DirectionCheckTest {
         repeat(40) {
             val now = 120L+it*40L
             val output = gate.next(now,Sample(move,now))
-            assertEquals(Phase.DIRECTION,output.phase)
-            assertEquals(Channels(a=170,c=65),output.channels)
-            assertEquals(MotorCommand.NONE,output.command)
-            assertTrue(Wire.valid(output.packet()))
+            assertEquals(PreviewPoint(170,65),output)
         }
         val idle = gate.next(1720,Sample(move,1720))
-        assertEquals(Phase.VERIFY_DIRECTION,idle.phase)
-        assertEquals(Channels(),idle.channels)
+        assertNull(idle)
         gate.next(1760,Sample(Pad(),1760))
-        assertEquals(Channels(),gate.next(1800,Sample(move,1800)).channels)
+        assertNull(gate.next(1800,Sample(move,1800)))
     }
 
-    @Test fun releaseTimeoutAndConflictsLatchUntilAnotherSessionCheck() {
+    @Test fun releaseTimeoutAndConflictsEndThePreview() {
         for (bad in listOf(Sample(move,160,conflictAt=150),Sample(Pad(),160),
             Sample(move.copy(l2=.1f),160),Sample(move.copy(r2=1f),160),
             Sample(move.copy(leftX=-.4f),160),Sample(move.copy(crossAt=140),160),
             Sample(move.copy(rightX=Float.NaN),160),Sample(move.copy(rightY=1.1f),160),
             Sample(move.copy(triangleAt=141),160),Sample(move,0))) {
             val gate = arm()
-            assertEquals(Phase.DIRECTION,gate.next(120,Sample(move,120)).phase)
-            assertEquals(Phase.VERIFY_DIRECTION,gate.next(160,bad).phase)
-            assertEquals(Channels(),gate.next(200,Sample(move,200)).channels)
+            assertNotNull(gate.next(120,Sample(move,120)))
+            assertNull(gate.next(160,bad))
+            assertNull(gate.next(200,Sample(move,200)))
         }
         val gate = arm()
         gate.next(120,Sample(move,120))
-        assertEquals(Phase.VERIFY_DIRECTION,gate.next(1720,Sample(move,1720)).phase)
+        assertNull(gate.next(1720,Sample(move,1720)))
     }
 
-    @Test fun finalCheckResamplesStickAndRejectsReleaseOrStaleMotionDuringWifiCheck() {
-        for (s in listOf(Sample(move,135,conflictAt=130),Sample(Pad(),135),Sample(move.copy(l2=1f),135),
-            Sample(move,120),Sample(move.copy(leftX=Float.NaN),135))) {
-            val gate=arm()
-            gate.next(120,Sample(move,120))
-            assertNull(gate.recheck(if (s.lastEvent==120L) 520L else 140L,s))
-            assertTrue(gate.verifying)
-            assertNull(gate.recheck(560,Sample(move,560)))
+    @Test fun senderRejectsDeflectionsOutsideAnActiveRunAndAnyUnboundedInput() {
+        fun rejected(out: TriggerOutput, inRun: Boolean) {
+            assertThrows(IllegalStateException::class.java) { out.sessionPacket(inRun) }
         }
-        val gate = arm()
-        gate.next(120,Sample(move,120))
-        assertEquals(Channels(a=86,c=65),gate.recheck(140,Sample(move.copy(rightX=-1f),135)))
+        for (phase in Phase.entries) {
+            val out=TriggerOutput(phase,channels=Channels(c=129))
+            rejected(out,false)
+            if (phase!=Phase.ACTIVE) rejected(out,true)
+            for (p in listOf(Channels(a=170,c=249),Channels(d=129),Channels(b=115),Channels(c=141),Channels(b=127,c=127)))
+                rejected(out.copy(channels=p),true)
+            rejected(TriggerOutput(phase,MotorCommand.TAKEOFF),false)
+            rejected(TriggerOutput(phase,MotorCommand.LAND),false)
+            if (phase!=Phase.START) rejected(TriggerOutput(phase,MotorCommand.TAKEOFF),true)
+        }
+        assertArrayEquals(Wire.frame(Channels()),TriggerOutput(Phase.CHECK_LINK).sessionPacket(false))
+        val stop=TriggerOutput(Phase.STOPPING,MotorCommand.STOP)
+        assertArrayEquals(stop.packet(),stop.sessionPacket(false))
     }
 }
