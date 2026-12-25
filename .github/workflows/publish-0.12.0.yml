@@ -3,7 +3,7 @@ name: Publish Liftpad Lab 0.12.0
 on:
   push:
     branches: [downloads]
-    paths: ['v0.12.0/Liftpad-Lab-0.12.0.apk']
+    paths: ['.github/workflows/publish-0.12.0.yml', 'v0.12.0/Liftpad-Lab-0.12.0.apk']
 
 permissions:
   contents: write
@@ -24,8 +24,9 @@ jobs:
         run: |
           set -euo pipefail
           get_file() {
-            gh api -H 'Accept: application/vnd.github.raw+json' \
-              "repos/$GITHUB_REPOSITORY/contents/$1?ref=$2" > "$3"
+            echo "Fetching $1 at $2"
+            gh api "repos/$GITHUB_REPOSITORY/contents/$1?ref=$2" \
+              --jq '.content' | base64 --decode > "$3"
           }
           get_file "v0.12.0/$APK" "$GITHUB_SHA" "$APK"
           get_file "v0.12.0/$APK.sha256" "$GITHUB_SHA" "$APK.sha256"
@@ -33,6 +34,10 @@ jobs:
           printf '%s  %s\n' "$SHA256" "$APK" | cmp - "$APK.sha256"
           sha256sum --check "$APK.sha256"
           grep -Fq "$SHA256" notes.md
+          if gh release view v0.12.0 --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "v0.12.0 already exists, leaving it unchanged."
+            exit 0
+          fi
           gh release create v0.12.0 --repo "$GITHUB_REPOSITORY" \
             --target "$SOURCE" --title 'Liftpad Lab 0.12.0' --latest \
             --notes-file notes.md "$APK" "$APK.sha256"
