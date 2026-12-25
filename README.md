@@ -2,7 +2,7 @@
 
 Use a DualSense controller with a WiFiUFO camera drone from Android. Practice offline, switch between front and bottom cameras, and inspect exactly what the phone sends over Wi-Fi.
 
-**[Download the Android APK](https://github.com/BAXTOR95/Liftpad/raw/refs/heads/downloads/v0.12.0/Liftpad-Lab-0.12.0.apk)** · [Release notes and checksum](docs/releases/0.12.0.md) · [Controls](docs/flight.md) · [Contribute](CONTRIBUTING.md)
+**[Download APK · 0.12.0](https://github.com/BAXTOR95/Liftpad/releases/download/v0.12.0/Liftpad-Lab-0.12.0.apk)** · [GitHub Release](https://github.com/BAXTOR95/Liftpad/releases/tag/v0.12.0) · [Verify download](docs/releases/0.12.0.md#verify-the-download) · [Controls](docs/flight.md) · [Contribute](CONTRIBUTING.md)
 
 ![Liftpad in landscape practice mode. A controller overlay shows movement and lift over an illustrated coastal road at sunset.](docs/flight-input.png)
 

@@ -15,6 +15,10 @@ For bugs, [open an issue](https://github.com/BAXTOR95/Liftpad/issues/new/choose)
 
 ## Build and test
 
+[![Android build and tests](https://github.com/BAXTOR95/Liftpad/actions/workflows/android.yml/badge.svg?branch=main)](https://github.com/BAXTOR95/Liftpad/actions/workflows/android.yml)
+
+GitHub Actions builds the debug app, runs the public tests and checks release lint on pushes and pull requests to `main`. The workflow uses read-only repository access. It never signs or publishes releases.
+
 Use JDK 17, Android SDK Platform 35 and Android SDK Build Tools 35.0.0. Open the repository root in Android Studio or set `ANDROID_HOME` to your SDK directory. The Gradle wrapper downloads dependencies on the first run.
 
 From the project root on macOS or Linux, run
