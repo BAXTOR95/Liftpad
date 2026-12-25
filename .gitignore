@@ -1,10 +1,31 @@
+# Android Studio and Gradle
 .gradle/
 .idea/
 .kotlin/
 local.properties
 *.iml
 build/
-*.apk
-*.jks
-*.pcap*
 .DS_Store
+
+# Local builds and signing material
+*.apk
+*.aab
+*.idsig
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+keystore.properties
+signing.properties
+Liftpad-signing-*
+.env
+.env.*
+
+# Private recordings and exported session data
+*.pcap*
+*.cap
+Liftpad-*.zip
+Liftpad-*.csv
+captures/
